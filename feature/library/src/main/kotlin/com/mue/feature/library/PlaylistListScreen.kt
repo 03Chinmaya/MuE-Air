@@ -1,9 +1,8 @@
 package com.mue.feature.library
 
-import androidx.compose.ui.draw.alpha
-import com.mue.core.design.MuELogoWhite
 import com.mue.core.design.LayoutTokens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -146,10 +145,6 @@ fun PlaylistListScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        MuELogoWhite(
-                            size = 72.dp,
-                            modifier = Modifier.alpha(0.25f)
-                        )
                         Text(
                             text = "No Playlists Yet",
                             style = MaterialTheme.typography.titleMedium,
@@ -166,16 +161,54 @@ fun PlaylistListScreen(
                     }
                 }
             } else {
+                val yourPlaylists = playlists.filter { !it.isImported }
+                val importedPlaylists = playlists.filter { it.isImported }
+                @OptIn(ExperimentalFoundationApi::class)
                 LazyColumn(
                     contentPadding = PaddingValues(bottom = LayoutTokens.ListBottomPaddingWithMiniPlayer),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(playlists, key = { "${if (it.isImported) "imp_" else "loc_"}${it.id}" }) { playlist ->
-                        UnifiedPlaylistRow(
-                            playlist = playlist,
-                            onClick = { onOpenPlaylist(playlist) }
-                        )
+                    if (yourPlaylists.isNotEmpty()) {
+                        stickyHeader(key = "header_your_playlists") {
+                            Text(
+                                text = "Your Playlists",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MutedGrey,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(PureBlack)
+                                    .padding(vertical = 6.dp)
+                            )
+                        }
+                        items(yourPlaylists, key = { "loc_${it.id}" }) { playlist ->
+                            UnifiedPlaylistRow(
+                                playlist = playlist,
+                                onClick = { onOpenPlaylist(playlist) }
+                            )
+                        }
+                    }
+
+                    if (importedPlaylists.isNotEmpty()) {
+                        stickyHeader(key = "header_imported_playlists") {
+                            Text(
+                                text = "Imported Playlists",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MutedGrey,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(PureBlack)
+                                    .padding(top = if (yourPlaylists.isNotEmpty()) 12.dp else 0.dp, bottom = 6.dp)
+                            )
+                        }
+                        items(importedPlaylists, key = { "imp_${it.id}" }) { playlist ->
+                            UnifiedPlaylistRow(
+                                playlist = playlist,
+                                onClick = { onOpenPlaylist(playlist) }
+                            )
+                        }
                     }
                 }
             }
@@ -266,7 +299,7 @@ fun PlaylistListScreen(
 }
 
 @Composable
-private fun UnifiedPlaylistRow(
+internal fun UnifiedPlaylistRow(
     playlist: UnifiedPlaylist,
     onClick: () -> Unit
 ) {

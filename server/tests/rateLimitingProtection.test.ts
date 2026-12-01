@@ -1,10 +1,23 @@
-import { test, describe, beforeEach } from 'node:test';
+import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { app } from '../src/app.js';
 import { resetInMemoryRateLimits } from '../src/lib/rateLimit.js';
 
 describe('Phase 8.1: Rate Limiting & Proxy Protection Tests', () => {
+  let prevTrustProxy: string | undefined;
+
   beforeEach(() => {
+    prevTrustProxy = process.env.TRUST_PROXY;
+    process.env.TRUST_PROXY = 'true';
+    resetInMemoryRateLimits();
+  });
+
+  afterEach(() => {
+    if (prevTrustProxy === undefined) {
+      delete process.env.TRUST_PROXY;
+    } else {
+      process.env.TRUST_PROXY = prevTrustProxy;
+    }
     resetInMemoryRateLimits();
   });
 
@@ -59,8 +72,8 @@ describe('Phase 8.1: Rate Limiting & Proxy Protection Tests', () => {
     assert.notEqual(resB.status, 429, 'IP B should not be limited');
   });
 
-  test('unauthenticated call to /api/chat/* returns 401', async () => {
-    const res = await app.request('/api/chat/conversations');
+  test('unauthenticated call to protected /api/profile returns 401', async () => {
+    const res = await app.request('/api/profile');
     assert.equal(res.status, 401);
   });
 });

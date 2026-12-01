@@ -1,0 +1,50 @@
+{
+  "musicCardShelfRenderer": {
+    "header": {
+      "musicCardShelfHeaderBasicRenderer": {
+        "title": {
+          "runs": [
+            { "text": "Top result" }
+          ]
+        }
+      }
+    },
+    "thumbnail": {
+      "musicThumbnailRenderer": {
+        "thumbnail": {
+          "thumbnails": [
+            { "url": "https://x/card.jpg", "width": 544 }
+          ]
+        }
+      }
+    },
+    "playButton": {
+      "buttonRenderer": {
+        "playNavigationEndpoint": {
+          "watchEndpoint": {
+            "videoId": "vid123"
+          }
+        }
+      }
+    },
+    "title": {
+      "runs": [
+        {
+          "text": "Song X",
+          "navigationEndpoint": {
+            "browseEndpoint": {
+              "browseId": "b1"
+            }
+          }
+        }
+      ]
+    },
+    "subtitle": {
+      "runs": [
+        { "text": "Video" },
+        { "text": " · " },
+        { "text": "Artist Y" }
+      ]
+    }
+  }
+}

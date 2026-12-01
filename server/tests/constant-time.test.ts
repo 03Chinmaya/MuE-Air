@@ -15,12 +15,17 @@ describe('Constant-Time Login Security Tests', () => {
 
   let userId = '';
   let userPasswordHash = '';
+  let ipCounter = 1;
+  const nextLoginHeaders = () => ({
+    'Content-Type': 'application/json',
+    'x-real-ip': `198.51.100.${ipCounter++}`,
+  });
 
   before(async () => {
     const res = await app.fetch(
       new Request('http://localhost:4000/api/auth/signup', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: nextLoginHeaders(),
         body: JSON.stringify(knownUser),
       })
     );
@@ -47,7 +52,7 @@ describe('Constant-Time Login Security Tests', () => {
     const res = await app.fetch(
       new Request('http://localhost:4000/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: nextLoginHeaders(),
         body: JSON.stringify({
           usernameOrEmail: `unknown_ghost_${Date.now()}`,
           password: 'RandomPassword999!',
@@ -87,7 +92,7 @@ describe('Constant-Time Login Security Tests', () => {
     const resKnown = await app.fetch(
       new Request('http://localhost:4000/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: nextLoginHeaders(),
         body: JSON.stringify({
           usernameOrEmail: knownUser.username,
           password: 'IncorrectPasswordAttempt123!',
@@ -101,7 +106,7 @@ describe('Constant-Time Login Security Tests', () => {
     const resUnknown = await app.fetch(
       new Request('http://localhost:4000/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: nextLoginHeaders(),
         body: JSON.stringify({
           usernameOrEmail: `unknown_${Date.now()}`,
           password: 'IncorrectPasswordAttempt123!',
@@ -124,7 +129,7 @@ describe('Constant-Time Login Security Tests', () => {
     await app.fetch(
       new Request('http://localhost:4000/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: nextLoginHeaders(),
         body: JSON.stringify({
           usernameOrEmail: knownUser.username,
           password: 'WarmupPassword!',
@@ -134,7 +139,7 @@ describe('Constant-Time Login Security Tests', () => {
     await app.fetch(
       new Request('http://localhost:4000/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: nextLoginHeaders(),
         body: JSON.stringify({
           usernameOrEmail: `unknown_warmup_${Date.now()}`,
           password: 'WarmupPassword!',
@@ -148,7 +153,7 @@ describe('Constant-Time Login Security Tests', () => {
       const res = await app.fetch(
         new Request('http://localhost:4000/api/auth/login', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: nextLoginHeaders(),
           body: JSON.stringify({
             usernameOrEmail: knownUser.username,
             password: `WrongPasswordSample_${i}!`,
@@ -165,7 +170,7 @@ describe('Constant-Time Login Security Tests', () => {
       const res = await app.fetch(
         new Request('http://localhost:4000/api/auth/login', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: nextLoginHeaders(),
           body: JSON.stringify({
             usernameOrEmail: `unknown_sample_${Date.now()}_${i}`,
             password: `WrongPasswordSample_${i}!`,

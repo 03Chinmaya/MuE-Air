@@ -38,14 +38,28 @@ google-services.json
 .DS_Store
 Thumbs.db
 
+# Python
+.venv/
+venv/
+__pycache__/
+
 # Test coverage
 coverage/
 .nyc_output/
 
-# Documentation (Isolated from git)
-docs/
+# Documentation (keep public docs & screenshots tracked; ignore scratch/internal notes)
 *.md
 !README.md
+!DOCUMENTATION.md
+!AGENTS.md
+!SECURITY.md
+!CONTRIBUTING.md
+!CODE_OF_CONDUCT.md
+!CHANGELOG.md
+!docs/**/*.md
+!docs/screenshots/*.png
+!server/tests/README.md
+!ytmusic-sidecar/README.md
 .agents/
 android_assets/
 assets/*.bundle
@@ -53,6 +67,7 @@ assets/*.bundle.meta
 
 # Test and verification artifacts
 artifacts/
+test_artifacts/
 test_*.mp4
 test_*.png
 test_*.xml
@@ -73,6 +88,8 @@ mini_now.png
 post_terms.png
 screen.png
 test_screen.png
+
+!docs/screenshots/*.png
 
 # Gradle
 .gradle/

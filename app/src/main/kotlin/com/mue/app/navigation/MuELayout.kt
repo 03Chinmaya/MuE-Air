@@ -16,9 +16,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.hilt.navigation.compose.hiltViewModel
+import com.mue.feature.settings.SettingsViewModel
 import com.mue.core.design.LocalTabReselectFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -56,6 +59,11 @@ fun MuELayout(
     val coroutineScope = rememberCoroutineScope()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
+    val settingsViewModel: SettingsViewModel = hiltViewModel()
+    val frostedGlassSetting by settingsViewModel.frostedGlassEnabled.collectAsState()
+    val reduceDynamicBlur by settingsViewModel.reduceDynamicBlur.collectAsState()
+    val liquidNavEnabled by settingsViewModel.liquidNavEnabled.collectAsState()
+    val frostedEnabled = frostedGlassSetting && !reduceDynamicBlur && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
 
     val tabs = remember {
         listOf(
@@ -128,6 +136,8 @@ fun MuELayout(
                                     }
                                 },
                                 onProfileClick = { navController.navigate("profile") },
+                                frostedEnabled = frostedEnabled,
+                                hazeState = hazeState,
                                 contentDescriptionSettings = if (currentRoute == "listen" || currentRoute == "listen_together") "Listen Settings" else "Settings"
                             )
                         }
@@ -161,7 +171,9 @@ fun MuELayout(
                                     val target = tabs[index].route
                                     coroutineScope.launch { reselectFlow.emit(target) }
                                 },
-                                hazeState = hazeState
+                                hazeState = hazeState,
+                                frostedEnabled = frostedEnabled,
+                                liquidIndicator = liquidNavEnabled
                             )
                         }
                     }

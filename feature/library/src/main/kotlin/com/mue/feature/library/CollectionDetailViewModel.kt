@@ -233,6 +233,10 @@ class CollectionDetailViewModel @Inject constructor(
     }
 
     fun addToQueue(track: Track) {
-        playerController.addToQueue(track)
+        playerController.addToUserQueue(track)
+    }
+
+    fun playNextInUserQueue(track: Track) {
+        playerController.playNextInUserQueue(track)
     }
 }

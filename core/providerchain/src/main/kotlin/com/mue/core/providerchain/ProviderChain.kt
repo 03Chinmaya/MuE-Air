@@ -25,13 +25,13 @@ object ProviderChains {
         ChainLink("jamendo",           setOf(Cap.METADATA), 3000),
     )
     val playback = listOf(
-        ChainLink("downloaded",        setOf(Cap.LOCAL),            200),
-        ChainLink("jamendo",           setOf(Cap.STREAM_LOSSLESS),  3500),
-        ChainLink("jiosaavn",          setOf(Cap.STREAM_LOSSY),     3500),
-        ChainLink("innertubex",        setOf(Cap.STREAM_LOSSY),     4000),
-        ChainLink("innertune",         setOf(Cap.STREAM_LOSSY),     4000, enabled = false), // Evaluated: app not lib, dropped
-        ChainLink("server-youtubei",   setOf(Cap.STREAM_LOSSY),     5000),
-        ChainLink("server-ytmusicapi", setOf(Cap.STREAM_LOSSY),     5000),
-        ChainLink("local",             setOf(Cap.LOCAL),             500),
+        ChainLink("downloaded",        setOf(Cap.LOCAL, Cap.STREAM_LOSSY),            200),
+        ChainLink("jiosaavn",          setOf(Cap.STREAM_LOSSY),                       3500),
+        ChainLink("innertubex",        setOf(Cap.STREAM_LOSSY),                       4000),
+        ChainLink("innertune",         setOf(Cap.STREAM_LOSSY),                       4000, enabled = false), // Evaluated: app not lib, dropped
+        ChainLink("server-youtubei",   setOf(Cap.STREAM_LOSSY),                       5000),
+        ChainLink("server-ytmusicapi", setOf(Cap.STREAM_LOSSY),                       5000),
+        ChainLink("jamendo",           setOf(Cap.STREAM_LOSSLESS, Cap.STREAM_LOSSY),  3500),
+        ChainLink("local",             setOf(Cap.LOCAL, Cap.STREAM_LOSSY),            500),
     )
 }

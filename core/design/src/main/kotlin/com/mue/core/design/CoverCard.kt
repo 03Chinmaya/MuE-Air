@@ -28,6 +28,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.request.allowHardware
 import coil3.request.crossfade
 
 /**
@@ -56,8 +57,9 @@ fun CoverCard(
             AsyncImage(
                 model = ImageRequest.Builder(LocalContext.current)
                     .data(artworkUrl)
-                    .crossfade(true)
-                    .size(256)
+                    .size(264, 264)
+                    .crossfade(false)
+                    .allowHardware(true)
                     .build(),
                 contentDescription = title,
                 contentScale = ContentScale.Crop,

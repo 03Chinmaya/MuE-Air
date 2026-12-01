@@ -252,12 +252,16 @@ fun DangerZoneScreen(
             )
         }
 
+        if (BuildConfig.DEBUG) {
+            DebugDangerZoneSection(playerController = viewModel.playerController)
+        }
+
         Spacer(modifier = Modifier.height(100.dp))
     }
 }
 
 @Composable
-private fun DangerActionRow(
+internal fun DangerActionRow(
     icon: ImageVector,
     title: String,
     subtitle: String,

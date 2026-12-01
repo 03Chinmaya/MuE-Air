@@ -21,7 +21,10 @@ import androidx.lifecycle.lifecycleScope
 import com.mue.app.navigation.MuENavHost
 import com.mue.core.auth.AuthRepository
 import com.mue.core.datastore.SettingsDataStore
+import com.mue.core.design.ImmersiveBackgroundMode
 import com.mue.core.design.LocalHighPerformanceMode
+import com.mue.core.design.LocalImmersiveBackgroundMode
+import com.mue.core.design.LocalReduceAnimation
 import com.mue.core.design.MuETheme
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
@@ -75,10 +78,13 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             val highPerformance by settingsDataStore.highPerformanceFlow.collectAsState(initial = true)
+            val reduceAnimation by settingsDataStore.reduceAnimationFlow.collectAsState(initial = false)
+            val immersiveBackgroundPref by settingsDataStore.immersiveBackgroundModeFlow.collectAsState(initial = "gradient")
+            val immersiveBackgroundMode = ImmersiveBackgroundMode.fromPreference(immersiveBackgroundPref)
             val theme by settingsDataStore.themeFlow.collectAsState(initial = "Pure Black OLED")
             val systemDark = isSystemInDarkTheme()
             val isDark = when (theme) {
-                "Light Mode", "Light" -> false
+                "Light Mode", "Light", "Aurora Light" -> false
                 "System Default", "System" -> systemDark
                 else -> true
             }
@@ -93,7 +99,11 @@ class MainActivity : ComponentActivity() {
                 onDispose {}
             }
 
-            CompositionLocalProvider(LocalHighPerformanceMode provides highPerformance) {
+            CompositionLocalProvider(
+                LocalHighPerformanceMode provides highPerformance,
+                LocalReduceAnimation provides reduceAnimation,
+                LocalImmersiveBackgroundMode provides immersiveBackgroundMode
+            ) {
                 MuETheme(darkTheme = isDark, theme = theme) {
                     Surface(
                         modifier = Modifier.fillMaxSize(),

@@ -38,6 +38,7 @@ dependencies {
     implementation(project(":core:auth"))
     implementation(project(":core:database"))
     implementation(project(":core:datastore"))
+    implementation(project(":core:providers"))
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

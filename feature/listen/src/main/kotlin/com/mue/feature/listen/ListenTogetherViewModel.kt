@@ -4,9 +4,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mue.core.auth.AuthRepository
 import com.mue.core.datastore.SettingsDataStore
+import com.mue.core.lyrics.LyricsRepository
+import com.mue.core.model.PlaybackState
 import com.mue.core.model.Track
 import com.mue.core.player.ListenTogetherService
 import com.mue.core.player.PlayerController
+import com.mue.core.player.RoomChatMessage
+import com.mue.core.player.RoomReaction
+import com.mue.core.providers.SearchCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -25,7 +30,9 @@ class ListenTogetherViewModel @Inject constructor(
     private val listenTogetherService: ListenTogetherService,
     private val playerController: PlayerController,
     private val settingsDataStore: SettingsDataStore,
-    private val authRepository: AuthRepository
+    private val authRepository: AuthRepository,
+    private val searchCoordinator: SearchCoordinator,
+    val lyricsRepository: LyricsRepository
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow<UiState>(UiState.Lobby)
@@ -41,6 +48,19 @@ class ListenTogetherViewModel @Inject constructor(
     val maxListeners: StateFlow<Int> = listenTogetherService.maxListenersFlow
     val djMode: StateFlow<String> = listenTogetherService.djModeFlow
     val roomPrivacy: StateFlow<String> = listenTogetherService.roomPrivacyFlow
+    val chatMessages: StateFlow<List<RoomChatMessage>> = listenTogetherService.chatMessagesFlow
+    val reactions: StateFlow<List<RoomReaction>> = listenTogetherService.reactionsFlow
+    val isVoiceActive: StateFlow<Boolean> = listenTogetherService.isVoiceActiveFlow
+    val playbackState: StateFlow<PlaybackState> = playerController.state
+    val audioRoute: StateFlow<String> = playerController.audioRoute
+
+    private val _isMicActive = MutableStateFlow(false)
+    val isMicActive: StateFlow<Boolean> = _isMicActive.asStateFlow()
+
+    private val _roomSearchResults = MutableStateFlow<List<Track>>(emptyList())
+    val roomSearchResults: StateFlow<List<Track>> = _roomSearchResults.asStateFlow()
+
+    private var roomSearchJob: Job? = null
 
     val defaultMaxListeners: StateFlow<Int> = settingsDataStore.defaultMaxListenersFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 10)
@@ -270,6 +290,48 @@ class ListenTogetherViewModel @Inject constructor(
 
     fun togglePlayPause() {
         playerController.togglePlayPause()
+    }
+
+    fun seekTo(positionMs: Long) {
+        if (isHost.value) {
+            playerController.seekTo(positionMs)
+        }
+    }
+
+    fun sendChatMessage(text: String) {
+        listenTogetherService.sendChatMessage(text)
+    }
+
+    fun sendReaction(emoji: String) {
+        val trackId = currentTrack.value?.id ?: ""
+        listenTogetherService.sendReaction(emoji, trackId)
+    }
+
+    fun toggleVoice() {
+        val next = !_isMicActive.value
+        _isMicActive.value = next
+        listenTogetherService.setVoiceActive(next)
+    }
+
+    fun searchTracksForRoom(query: String) {
+        roomSearchJob?.cancel()
+        if (query.isBlank()) {
+            _roomSearchResults.value = emptyList()
+            return
+        }
+        roomSearchJob = viewModelScope.launch {
+            searchCoordinator.search(query.trim()).collect { tracks ->
+                _roomSearchResults.value = tracks
+            }
+        }
+    }
+
+    fun addTrackToRoom(track: Track) {
+        listenTogetherService.addTrackToRoom(track)
+    }
+
+    fun selectAudioDevice(device: android.media.AudioDeviceInfo?) {
+        playerController.setPreferredAudioDevice(device)
     }
 
     private fun generateParticipants(isHost: Boolean, count: Int): List<Participant> {

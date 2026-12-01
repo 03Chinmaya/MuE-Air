@@ -23,6 +23,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import javax.inject.Inject
+import javax.inject.Named
 import javax.inject.Singleton
 
 object SafeStringSerializer : KSerializer<String?> {
@@ -198,7 +199,7 @@ data class YtmArtistSearchResponse(
 
 @Singleton
 class ArtistApiClient @Inject constructor(
-    private val httpClient: HttpClient
+    @Named("fast") private val httpClient: HttpClient
 ) {
     suspend fun getArtistDetails(artistId: String): Result<ArtistDetailDto> = runCatching {
         NetworkConfig.executeWithFallback("/api/youtube/artist/$artistId") { fullUrl ->

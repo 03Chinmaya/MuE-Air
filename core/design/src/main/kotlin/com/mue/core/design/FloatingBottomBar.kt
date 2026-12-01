@@ -1,5 +1,6 @@
 package com.mue.core.design
 
+import android.provider.Settings
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
@@ -11,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,6 +45,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
@@ -53,6 +56,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -64,8 +68,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.annotation.DrawableRes
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeStyle
-import dev.chrisbanes.haze.HazeTint
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.SharedFlow
@@ -97,7 +99,12 @@ internal val TAB_ICON_SIZE = 28.dp
 internal val PILL_INSET = 3.dp
 
 internal val GlassSpring = spring<Float>(dampingRatio = 0.72f, stiffness = 320f)
+internal val LiquidOvershootSpring = spring<Float>(dampingRatio = 0.45f, stiffness = 420f)
+internal val LiquidTrailSpring = spring<Float>(dampingRatio = 0.78f, stiffness = 170f)
 internal const val STRETCH = 0.16f
+internal const val LIQUID_STRETCH = 0.32f
+internal const val LIQUID_ICON_DIP = 0.85f
+internal const val LIQUID_ICON_BOUNCE = 1.14f
 internal const val SQUASH = 0.5f
 
 @Composable
@@ -107,10 +114,27 @@ fun FloatingBottomBar(
     onTabSelected: (Int) -> Unit,
     hazeState: HazeState,
     modifier: Modifier = Modifier,
+    frostedEnabled: Boolean = false,
+    liquidIndicator: Boolean = false,
     onTabReselected: (Int) -> Unit = {},
 ) {
     val pillShape = RoundedCornerShape(percent = 50)
-    val glassSpec: AnimationSpec<Float> = GlassSpring
+    val reduceAnimation = LocalReduceAnimation.current
+    val context = LocalContext.current
+    val animatorEnabled = remember(context) {
+        try {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) != 0f
+        } catch (_: Throwable) {
+            true
+        }
+    }
+    val effectiveLiquid = liquidIndicator && !reduceAnimation && animatorEnabled
+    val glassSpec: AnimationSpec<Float> = if (effectiveLiquid) LiquidOvershootSpring else GlassSpring
+    val stretchFactor = if (effectiveLiquid) LIQUID_STRETCH else STRETCH
 
     var dragOffset by remember { mutableFloatStateOf(0f) }
     val haptics = LocalHapticFeedback.current
@@ -142,8 +166,18 @@ fun FloatingBottomBar(
         label = "pillOffset",
     )
 
+    val trailingPillOffset by animateFloatAsState(
+        targetValue = pillTargetPx,
+        animationSpec = LiquidTrailSpring,
+        label = "trailingPillOffset",
+    )
+
     val lag = if (tabStepPx > 0f) {
         (abs(pillTargetPx - animatedPillOffset) / tabStepPx).coerceIn(0f, 1f)
+    } else 0f
+
+    val trailLag = if (tabStepPx > 0f) {
+        (abs(pillTargetPx - trailingPillOffset) / tabStepPx).coerceIn(0f, 1f)
     } else 0f
 
     var lastHapticTab by remember { mutableIntStateOf(selectedIndex) }
@@ -154,15 +188,15 @@ fun FloatingBottomBar(
     }
 
     val insets = WindowInsets.navigationBars.union(WindowInsets(bottom = GESTURE_BAR_FLOOR))
-    val highPerformance = LocalHighPerformanceMode.current
 
     Box(
         modifier = modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center
     ) {
-        val highPerformance = LocalHighPerformanceMode.current
-        val isApiBelow31 = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S
         val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+        val chromeBg = chromeSurfaceColor(isLight)
+        val chromeRim = chromeBorderColor(isLight)
+        val chromeElevShadow = chromeShadowColor(isLight)
 
         Box(
             modifier = Modifier
@@ -171,49 +205,57 @@ fun FloatingBottomBar(
                 .padding(bottom = NAV_BAR_LIFT)
                 .widthIn(max = 600.dp)
                 .fillMaxWidth()
-                .clip(pillShape)
-                .then(
-                    if (highPerformance || isApiBelow31) {
-                        Modifier.background(if (isLight) Color(0xFFFFFFFF).copy(alpha = 0.92f) else Color(0xFF1C1C1E).copy(alpha = 0.72f))
-                    } else if (hazeState != null) {
-                        Modifier.optimizedHazeEffect(
-                            state = hazeState,
-                            style = HazeStyle(
-                                backgroundColor = Color.Transparent,
-                                tints = if (isLight) {
-                                    listOf(
-                                        HazeTint(Color.White.copy(alpha = 0.6f)),
-                                        HazeTint(Color.Black.copy(alpha = 0.05f))
-                                    )
-                                } else {
-                                    listOf(
-                                        HazeTint(Color.Black.copy(alpha = 0.3f)),
-                                        HazeTint(Color.White.copy(alpha = 0.08f))
-                                    )
-                                },
-                                blurRadius = 24.dp
-                            ),
-                        )
-                    } else {
-                        Modifier.background(if (isLight) Color(0xFFFFFFFF).copy(alpha = 0.92f) else Color.Black.copy(alpha = 0.5f))
-                    }
+                .shadow(
+                    elevation = 8.dp,
+                    shape = pillShape,
+                    ambientColor = chromeElevShadow,
+                    spotColor = chromeElevShadow
                 )
-                .border(GLASS_EDGE_WIDTH, if (isLight) Color(0x1F000000) else GLASS_EDGE_COLOR, pillShape)
-                .padding(horizontal = PILL_INSET, vertical = PILL_INSET),
+                .clip(pillShape)
+                .background(chromeBg)
+                .border(1.dp, chromeRim, pillShape),
         ) {
+        FrostedOverlay(
+            enabled = frostedEnabled && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S,
+            shape = pillShape,
+            modifier = Modifier.matchParentSize(),
+            hazeState = hazeState
+        )
+        Box(modifier = Modifier.padding(horizontal = PILL_INSET, vertical = PILL_INSET)) {
         // Traveling Liquid Selection Pill
         if (tabWidthPx > 0f) {
+            if (effectiveLiquid && trailLag > 0.01f) {
+                Box(
+                    modifier = Modifier
+                        .width(with(density) { tabWidthPx.toDp() })
+                        .height(with(density) { rowSize.height.toDp() })
+                        .graphicsLayer {
+                            translationX = trailingPillOffset
+                            scaleX = 1f + trailLag * stretchFactor * 0.7f
+                            scaleY = 1f - trailLag * stretchFactor * SQUASH * 0.7f
+                            alpha = (trailLag * 1.4f).coerceIn(0f, 0.75f)
+                        }
+                        .clip(pillShape)
+                        .background(if (isLight) Color.Black.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.20f)),
+                )
+            }
             Box(
                 modifier = Modifier
                     .width(with(density) { tabWidthPx.toDp() })
                     .height(with(density) { rowSize.height.toDp() })
                     .graphicsLayer {
                         translationX = animatedPillOffset
-                        scaleX = 1f + lag * STRETCH
-                        scaleY = 1f - lag * STRETCH * SQUASH
+                        scaleX = 1f + lag * stretchFactor
+                        scaleY = 1f - lag * stretchFactor * SQUASH
                     }
                     .clip(pillShape)
-                    .background(if (isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.14f)),
+                    .background(
+                        if (isLight) {
+                            Color.Black.copy(alpha = if (effectiveLiquid) 0.14f else 0.08f)
+                        } else {
+                            Color.White.copy(alpha = if (effectiveLiquid) 0.20f else 0.14f)
+                        }
+                    ),
             )
         }
 
@@ -263,8 +305,25 @@ fun FloatingBottomBar(
         ) {
             tabs.forEachIndexed { index, tab ->
                 val selected = index == selectedIndex
+                val itemInteractionSource = remember { MutableInteractionSource() }
+                val isItemPressed by itemInteractionSource.collectIsPressedAsState()
+                var bouncePulse by remember { mutableStateOf(false) }
+                LaunchedEffect(selected, effectiveLiquid) {
+                    if (selected && effectiveLiquid) {
+                        bouncePulse = true
+                        kotlinx.coroutines.delay(90L)
+                        bouncePulse = false
+                    } else {
+                        bouncePulse = false
+                    }
+                }
                 val scale by animateFloatAsState(
-                    targetValue = if (selected) 1.08f else 1f,
+                    targetValue = when {
+                        effectiveLiquid && isItemPressed -> LIQUID_ICON_DIP
+                        effectiveLiquid && bouncePulse -> LIQUID_ICON_BOUNCE
+                        selected -> 1.08f
+                        else -> 1f
+                    },
                     animationSpec = glassSpec,
                     label = "tabScale",
                 )
@@ -277,15 +336,20 @@ fun FloatingBottomBar(
                     animationSpec = tween(200),
                     label = "tabTint",
                 )
-
                 @OptIn(ExperimentalFoundationApi::class)
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .weight(1f)
                         .clip(pillShape)
+                        .specularPress(
+                            shape = pillShape,
+                            enabled = true,
+                            intensity = 1.0f,
+                            interactionSource = itemInteractionSource
+                        )
                         .combinedClickable(
-                            interactionSource = remember { MutableInteractionSource() },
+                            interactionSource = itemInteractionSource,
                             indication = null,
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -367,6 +431,7 @@ fun FloatingBottomBar(
                     )
                 }
             }
+        }
         }
     }
 }

@@ -46,7 +46,7 @@ import { ContentQualityService } from '../services/ContentQualityService.js';
 
 export const youtubeRoutes = new Hono<AppEnv>();
 
-const CACHE_VERSION = 'v22h';
+const CACHE_VERSION = 'v22i';
 
 // Lazy singletons for YTM providers
 /**
@@ -193,24 +193,54 @@ export const withTimeout = <T>(p: Promise<T>, ms: number): Promise<T> =>
 
 interface SearchCacheEntry {
   data: any;
-  expiresAt: number;
+  at: number;
 }
 const searchCache = new Map<string, SearchCacheEntry>();
-const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
-let searchCacheWrites = 0;
+const SEARCH_TTL_MS = 5 * 60 * 1000;
+const SEARCH_MAX = 100;
 
-function pruneSearchCache(): void {
-  const now = Date.now();
-  for (const [key, entry] of searchCache.entries()) {
-    if (entry.expiresAt <= now) {
-      searchCache.delete(key);
+function getCachedSearch(key: string): any | null {
+  const hit = searchCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at > SEARCH_TTL_MS) {
+    searchCache.delete(key);
+    return null;
+  }
+  // Refresh LRU recency in Map insertion order
+  searchCache.delete(key);
+  searchCache.set(key, hit);
+  return hit.data;
+}
+
+export function buildSearchCacheKey(query: string, filter?: string, region = 'IN', hl = 'en'): string {
+  return `${CACHE_VERSION}|${query.trim().toLowerCase()}|${filter || ''}|${region}|${hl}`;
+}
+
+export function getCachedYoutubeSearchResponse(
+  query: string,
+  filter?: string,
+  region = 'IN',
+  hl = 'en',
+  continuation?: string
+): any | null {
+  if (continuation) return null;
+  const cleanQ = query.trim();
+  if (cleanQ.length < 2) return null;
+  const key = buildSearchCacheKey(cleanQ, filter, region, hl);
+  return getCachedSearch(key);
+}
+
+function setCachedSearch(key: string, body: any): void {
+  if (searchCache.has(key)) {
+    searchCache.delete(key);
+  } else if (searchCache.size >= SEARCH_MAX) {
+    const oldest = searchCache.keys().next().value;
+    if (oldest !== undefined) {
+      searchCache.delete(oldest);
     }
   }
+  searchCache.set(key, { at: Date.now(), data: body });
 }
-try {
-  const timer = setInterval(pruneSearchCache, 10 * 60 * 1000);
-  if (typeof timer.unref === 'function') timer.unref();
-} catch {}
 
 
 
@@ -231,55 +261,104 @@ export function hasNonEmptyData(data: any): boolean {
   return false;
 }
 
+function getCurrentMonthYearLabel(): { monthYear: string; year: number } {
+  const now = new Date();
+  const months = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December',
+  ];
+  return {
+    monthYear: `${months[now.getUTCMonth()]} ${now.getUTCFullYear()}`,
+    year: now.getUTCFullYear(),
+  };
+}
+
+function parseReleaseTimestamp(rawDate?: string, yearVal?: number | null): number {
+  if (rawDate) {
+    const parsed = Date.parse(rawDate);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  if (yearVal && yearVal > 1900) {
+    return Date.UTC(yearVal, 0, 1);
+  }
+  return 0;
+}
+
 export async function fetchJioSaavnTrending(region: string = 'IN'): Promise<any[]> {
   try {
-    const query = region === 'IN' ? 'top songs hindi' : 'trending';
-    const targetUrl = `https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&n=20&p=1&q=${encodeURIComponent(query)}`;
-    const res = await fetch(targetUrl, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-        Referer: 'https://www.jiosaavn.com/',
-      },
+    const { year } = getCurrentMonthYearLabel();
+    const fetchSaavn = async (q: string) => {
+      const targetUrl = `https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&n=20&p=1&q=${encodeURIComponent(q)}`;
+      const res = await fetch(targetUrl, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+          Referer: 'https://www.jiosaavn.com/',
+        },
+      });
+      if (!res.ok) return [];
+      const json: any = await res.json();
+      return json?.results || [];
+    };
+
+    const primaryQuery = region === 'IN' ? 'top songs hindi' : 'trending';
+    let results = await fetchSaavn(primaryQuery);
+    if (results.length === 0) {
+      results = await fetchSaavn(region === 'IN' ? `trending hindi ${year}` : `trending ${year}`);
+    }
+
+    const mapped = results.map((t: any) => {
+      const yearNum = parseInt(t.year || '0', 10) || null;
+      const releaseDate = t.more_info?.release_date || null;
+      const playCount = parseInt(t.play_count || '0', 10) || 0;
+      return {
+        id: t.id,
+        title: t.title?.replace(/&quot;/g, '"')?.replace(/&#039;/g, "'") || 'Unknown Title',
+        artist: t.subtitle?.replace(/&quot;/g, '"')?.replace(/&#039;/g, "'") || (t.more_info?.artistMap?.primary_artists?.[0]?.name) || 'Unknown Artist',
+        artists: t.more_info?.artistMap?.primary_artists?.map((a: any) => a.name) || [t.subtitle || 'Unknown Artist'],
+        album: t.more_info?.album || null,
+        durationMs: parseInt(t.more_info?.duration || '180', 10) * 1000,
+        year: yearNum,
+        releaseDate,
+        playCount,
+        _recencyTs: parseReleaseTimestamp(releaseDate, yearNum),
+        artworkUrl: t.image?.replace('150x150', '500x500') || '',
+        provider: 'jiosaavn',
+        videoType: 'ATV' as const,
+        artistChannelId: null,
+        albumId: null,
+      };
     });
-    if (!res.ok) return [];
-    const json: any = await res.json();
-    const results = json?.results || [];
-    return results.map((t: any) => ({
-      id: t.id,
-      title: t.title?.replace(/&quot;/g, '"')?.replace(/&#039;/g, "'") || 'Unknown Title',
-      artist: t.subtitle?.replace(/&quot;/g, '"')?.replace(/&#039;/g, "'") || (t.more_info?.artistMap?.primary_artists?.[0]?.name) || 'Unknown Artist',
-      artists: t.more_info?.artistMap?.primary_artists?.map((a: any) => a.name) || [t.subtitle || 'Unknown Artist'],
-      album: t.more_info?.album || null,
-      durationMs: parseInt(t.more_info?.duration || '180', 10) * 1000,
-      year: parseInt(t.year || '0', 10) || null,
-      artworkUrl: t.image?.replace('150x150', '500x500') || '',
-      provider: 'jiosaavn',
-      videoType: 'ATV' as const,
-      artistChannelId: null,
-      albumId: null,
-    }));
+
+    // Rank by releaseDate/year recency descending, then playCount descending (preserves evergreen hits without hard-filtering)
+    return mapped
+      .sort((a: any, b: any) => (b._recencyTs - a._recencyTs) || (b.playCount - a.playCount))
+      .map(({ _recencyTs, ...rest }: any) => rest);
   } catch (err) {
     console.warn('[fetchJioSaavnTrending] failed:', err);
     return [];
   }
 }
 
-export async function fetchJioSaavnSearch(query: string): Promise<any[]> {
+export async function fetchJioSaavnSearch(query: string, timeoutMs: number = 1500): Promise<any[]> {
   try {
     if (!query || query.trim().length < 2) return [];
     const targetUrl = `https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&n=25&p=1&q=${encodeURIComponent(query.trim())}`;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     const res = await fetch(targetUrl, {
+      signal: ctrl.signal,
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
         Referer: 'https://www.jiosaavn.com/',
       },
-    });
+    }).finally(() => clearTimeout(timer));
     if (!res.ok) return [];
     const json: any = await res.json();
     const results = json?.results || [];
     return results.map((t: any) => ({
       id: t.id,
-      videoId: t.id,
+      jiosaavnTrackId: t.id,
+      videoId: null as string | null,
       title: t.title?.replace(/&quot;/g, '"')?.replace(/&#039;/g, "'")?.replace(/&amp;/g, '&') || 'Unknown Title',
       artist: t.subtitle?.replace(/&quot;/g, '"')?.replace(/&#039;/g, "'")?.replace(/&amp;/g, '&') || (t.more_info?.artistMap?.primary_artists?.[0]?.name) || 'Unknown Artist',
       artists: t.more_info?.artistMap?.primary_artists?.map((a: any) => a.name) || [t.subtitle || 'Unknown Artist'],
@@ -289,7 +368,7 @@ export async function fetchJioSaavnSearch(query: string): Promise<any[]> {
       year: parseInt(t.year || '0', 10) || null,
       artworkUrl: t.image?.replace('150x150', '500x500') || '',
       thumbnail: t.image?.replace('150x150', '500x500') || '',
-      provider: 'youtube_music',
+      provider: 'jiosaavn',
       videoType: 'ATV' as const,
       artistChannelId: null,
       albumId: null,
@@ -467,10 +546,12 @@ async function fetchFromInnertube(type: string, queryOrId: string = '', filter?:
         }
       }
 
-      if (filter === 'playlists' || filter === 'community_playlists' || filter === 'featured_playlists') {
+      const normalizedFilter = filter?.toLowerCase();
+
+      if (normalizedFilter === 'playlists' || normalizedFilter === 'playlist' || normalizedFilter === 'community_playlists' || normalizedFilter === 'featured_playlists') {
         let playlists: any[] = [];
         try {
-          const plRes: any = await (yt.music as any).search(queryOrId, { type: 'playlist' });
+          const plRes: any = await withTimeout((yt.music as any).search(queryOrId, { type: 'playlist' }), 3500);
           const items = extractShelfItems(plRes, 'playlist');
           playlists = items.slice(0, 30).map((p: any) => ({
             id: p.id || p.playlist_id || p.content_id,
@@ -482,8 +563,8 @@ async function fetchFromInnertube(type: string, queryOrId: string = '', filter?:
             type: 'playlist',
           }));
         } catch {
-          const plRes = await yt.search(queryOrId, { type: 'playlist' });
-          const items = (plRes.playlists || (plRes as any).results || []);
+          const plRes = await withTimeout(yt.search(queryOrId, { type: 'playlist' }), 3500).catch(() => null);
+          const items = ((plRes as any)?.playlists || (plRes as any)?.results || []);
           playlists = items.slice(0, 30).map((p: any) => ({
             id: p.id || p.content_id,
             title: p.title?.text || p.title?.toString() || p.metadata?.title?.text || 'Featured Playlist',
@@ -496,10 +577,10 @@ async function fetchFromInnertube(type: string, queryOrId: string = '', filter?:
         return { playlists: filteredPlaylists, query: queryOrId };
       }
 
-      if (filter === 'albums') {
+      if (normalizedFilter === 'albums' || normalizedFilter === 'album') {
         let albums: any[] = [];
         try {
-          const albRes: any = await (yt.music as any).search(queryOrId, { type: 'album' });
+          const albRes: any = await withTimeout((yt.music as any).search(queryOrId, { type: 'album' }), 3500);
           const items = extractShelfItems(albRes, 'album');
           albums = items.slice(0, 30).map((a: any) => ({
             id: a.id || a.album_id || a.content_id,
@@ -510,7 +591,7 @@ async function fetchFromInnertube(type: string, queryOrId: string = '', filter?:
             type: 'album',
           }));
         } catch {
-          const albRes: any = await yt.search(queryOrId, { type: 'album' as any }).catch(() => null);
+          const albRes: any = await withTimeout(yt.search(queryOrId, { type: 'album' as any }), 3500).catch(() => null);
           const items = (albRes as any)?.albums || (albRes as any)?.results || [];
           albums = items.slice(0, 30).map((a: any) => ({
             id: a.id || a.album_id,
@@ -524,10 +605,10 @@ async function fetchFromInnertube(type: string, queryOrId: string = '', filter?:
         return { albums: filteredAlbums, query: queryOrId };
       }
 
-      if (filter === 'artists') {
+      if (normalizedFilter === 'artists' || normalizedFilter === 'artist') {
         let artists: any[] = [];
         try {
-          const res: any = await (yt.music as any).search(queryOrId, { type: 'artist' });
+          const res: any = await withTimeout((yt.music as any).search(queryOrId, { type: 'artist' }), 3500);
           const shelves = res?.contents || res?.results || [];
           for (const shelf of shelves) {
             const items = shelf?.contents || [shelf];
@@ -550,22 +631,7 @@ async function fetchFromInnertube(type: string, queryOrId: string = '', filter?:
             }
           }
         } catch (err) {
-          console.warn('[fetchYtmData] youtubei.js artist search failed:', err);
-        }
-
-        if (artists.length === 0) {
-          try {
-            const ytm = await getYtMusicApi();
-            const ytmArtists = await ytm.searchArtists(queryOrId);
-            artists = (ytmArtists || []).slice(0, 30).map((a: any) => ({
-              id: a.artistId || a.id,
-              name: a.name,
-              subscribers: '',
-              thumbnails: a.thumbnails || [],
-              artworkUrl: a.thumbnails?.[a.thumbnails.length - 1]?.url || a.thumbnails?.[0]?.url || '',
-              type: 'artist',
-            }));
-          } catch {}
+          console.warn('[fetchFromInnertube] artist search failed:', err);
         }
 
         return { artists: artists.slice(0, 30), query: queryOrId };
@@ -578,13 +644,60 @@ async function fetchFromInnertube(type: string, queryOrId: string = '', filter?:
       let playlists: any[] = [];
       let videos: any[] = [];
 
-      const [songRes, albumRes, artistRes, playlistRes, videoRes] = await Promise.allSettled([
-        withTimeout((yt.music as any).search(queryOrId, { type: 'song' }), 4000),
-        withTimeout((yt.music as any).search(queryOrId, { type: 'album' }), 4000),
-        withTimeout((yt.music as any).search(queryOrId, { type: 'artist' }), 4000),
-        withTimeout((yt.music as any).search(queryOrId, { type: 'playlist' }), 4000),
-        withTimeout((yt.music as any).search(queryOrId, { type: 'video' }), 4000),
-      ]);
+      if (normalizedFilter === 'videos' || normalizedFilter === 'video') {
+        const vidOnlyRes = await withTimeout((yt.music as any).search(queryOrId, { type: 'video' }), 3500).catch(() => null);
+        if (vidOnlyRes) {
+          const items = extractShelfItems(vidOnlyRes, 'video');
+          videos = items.slice(0, 15).map((v: any) => {
+            let author = v.artists?.[0]?.name || v.author?.name || v.artist?.name || (typeof v.author === 'string' ? v.author : undefined);
+            if (!author || author === 'Unknown Artist') {
+              const subtitle = v.subtitle?.text || v.flex_columns?.[1]?.title?.text || '';
+              if (subtitle.includes('•')) {
+                const parts = subtitle.split('•').map((s: string) => s.trim()).filter(Boolean);
+                const isDuration = (s: string) => /^\d+:\d{2}(:\d{2})?$/.test(s);
+                const isViews = (s: string) => /\d+(\.\d+)?[KMB]?\s*(views|plays)/i.test(s);
+                author = parts.find((p: string) => !isDuration(p) && !isViews(p)) ?? parts[0] ?? 'Unknown Artist';
+              } else if (subtitle) {
+                author = subtitle;
+              }
+            }
+            author = author || 'YouTube Music';
+            const vidId = v.id || v.videoId;
+            const thumbUrl = v.thumbnails?.[0]?.url || v.thumbnails?.[v.thumbnails.length - 1]?.url || (vidId ? `https://i.ytimg.com/vi/${vidId}/hqdefault.jpg` : '');
+            return {
+              videoId: vidId,
+              id: vidId,
+              title: v.title?.text || v.title?.toString() || v.name || 'Unknown Video',
+              artist: author,
+              artists: [author],
+              artworkUrl: thumbUrl,
+              thumbnail: thumbUrl,
+              duration: v.duration?.seconds || v.duration || 180,
+              durationMs: (v.duration?.seconds || v.duration || 180) * 1000,
+              provider: 'youtube_music',
+            };
+          });
+        }
+        return { tracks: videos, videos, albums: [], artists: [], playlists: [], continuation: null, query: queryOrId };
+      }
+
+      const isSongsFilter = normalizedFilter === 'songs' || normalizedFilter === 'song';
+      const [songRes, albumRes, artistRes, playlistRes, videoRes] =
+        isSongsFilter
+          ? [
+              await Promise.allSettled([withTimeout((yt.music as any).search(queryOrId, { type: 'song' }), 3500)]).then((r) => r[0]),
+              { status: 'rejected' as const, reason: 'skipped' },
+              { status: 'rejected' as const, reason: 'skipped' },
+              { status: 'rejected' as const, reason: 'skipped' },
+              { status: 'rejected' as const, reason: 'skipped' },
+            ]
+          : await Promise.allSettled([
+              withTimeout((yt.music as any).search(queryOrId, { type: 'song' }), 3500),
+              withTimeout((yt.music as any).search(queryOrId, { type: 'album' }), 3500),
+              withTimeout((yt.music as any).search(queryOrId, { type: 'artist' }), 3500),
+              withTimeout((yt.music as any).search(queryOrId, { type: 'playlist' }), 3500),
+              withTimeout((yt.music as any).search(queryOrId, { type: 'video' }), 3500),
+            ]);
 
       const pick = (r: PromiseSettledResult<any>) => (r.status === 'fulfilled' ? r.value : null);
       const musicRes = pick(songRes);
@@ -776,10 +889,24 @@ async function fetchFromInnertube(type: string, queryOrId: string = '', filter?:
 
       let enrichedTracks: any[] = [];
       if (qualityTracks.length > 0) {
-        const toEnrich = qualityTracks.slice(0, 10);
-        const remaining = qualityTracks.slice(10);
-        const enrichedHead = await enrichTracksWithJioSaavn(toEnrich);
-        enrichedTracks = [...enrichedHead, ...remaining];
+        if (isSongsFilter) {
+          // InnerTube songs fallback path: best-effort JioSaavn enrichment capped at first 10 tracks with 800ms timeout.
+          const toEnrich = qualityTracks.slice(0, 10);
+          const remaining = qualityTracks.slice(10);
+          const enrichedHead = await enrichTracksWithJioSaavn(toEnrich, 800);
+          enrichedTracks = [...enrichedHead, ...remaining];
+        } else {
+          // For filter=all, enrich first 10 songs asynchronously so HTTP response is never blocked.
+          enrichedTracks = qualityTracks;
+          const toEnrich = qualityTracks.slice(0, 10);
+          void enrichTracksWithJioSaavn(toEnrich, 800)
+            .then((enrichedHead) => {
+              enrichedHead.forEach((item, idx) => {
+                if (enrichedTracks[idx]) Object.assign(enrichedTracks[idx], item);
+              });
+            })
+            .catch(() => {});
+        }
       }
 
       return {
@@ -793,12 +920,31 @@ async function fetchFromInnertube(type: string, queryOrId: string = '', filter?:
       };
     } else if (type === 'trending') {
       let rawTracks: any[] = [];
-      // 1. Primary: yt.music.getExplore()
+      // 1. Primary: FEmusic_charts with explicit country/region context, then yt.music.getExplore()
       try {
-        const explore = await withTimeout((yt.music as any).getExplore(), 4000);
-        rawTracks = extractExploreTrending(explore);
+        const chartsResp: any = await withTimeout(
+          (yt.actions as any).execute('/browse', {
+            browseId: 'FEmusic_charts',
+            client: 'YTMUSIC',
+          }),
+          4000
+        ).catch(() => null);
+        const chartSections = chartsResp?.data?.contents?.singleColumnBrowseResultsRenderer?.tabs?.[0]
+          ?.tabRenderer?.content?.sectionListRenderer?.contents;
+        if (Array.isArray(chartSections)) {
+          rawTracks = extractExploreTrending({ sections: chartSections });
+        }
       } catch (err: any) {
-        console.warn('[fetchFromInnertube] trending explore failed:', err?.message);
+        console.warn('[fetchFromInnertube] FEmusic_charts failed:', err?.message);
+      }
+
+      if (rawTracks.length === 0) {
+        try {
+          const explore = await withTimeout((yt.music as any).getExplore(), 4000);
+          rawTracks = extractExploreTrending(explore);
+        } catch (err: any) {
+          console.warn('[fetchFromInnertube] trending explore failed:', err?.message);
+        }
       }
 
       // 2. Fallback to JioSaavn trending if explore returned empty
@@ -1102,6 +1248,27 @@ async function fetchFromInnertube(type: string, queryOrId: string = '', filter?:
             }
           }
         }
+        if (releases.length < 8) {
+          const { monthYear } = getCurrentMonthYearLabel();
+          const searchAlbums: any = await withTimeout(
+            (yt.music as any).search(`new hindi punjabi albums ${monthYear}`, { type: 'album' }),
+            3500
+          ).catch(() => null);
+          const extraItems = (searchAlbums?.albums?.contents || searchAlbums?.results || []) as any[];
+          const seenIds = new Set(releases.map((r: any) => r.id));
+          for (const a of extraItems.slice(0, 15)) {
+            const aid = a.id || a.album_id || a.browse_id;
+            if (!aid || seenIds.has(aid)) continue;
+            seenIds.add(aid);
+            releases.push({
+              id: aid,
+              title: a.title?.text || a.name || a.title?.toString() || 'New Release',
+              subtitle: a.author?.name || a.subtitle?.text || 'Album',
+              artworkUrl: a.thumbnails?.[0]?.url || a.thumbnail?.contents?.[0]?.url || '',
+              type: 'album',
+            });
+          }
+        }
         const videoSec = (exp.sections as any[])?.find((s: any) =>
           (s.header?.title?.text || s.title?.text || '').toLowerCase().includes('video')
         );
@@ -1158,6 +1325,7 @@ async function fetchFromInnertube(type: string, queryOrId: string = '', filter?:
 }
 
 async function fetchFromYtmusicApi(type: string, queryOrId: string = '', filter?: string): Promise<any> {
+  console.info(`[fetchFromYtmusicApi] invoked type=${type} filter=${filter || 'all'} query=${queryOrId}`);
   try {
     const ytm = await getYtMusicApi();
     if (type === 'search') {
@@ -1367,130 +1535,158 @@ async function fetchFromYtmusicApi(type: string, queryOrId: string = '', filter?
   }
 }
 
+const STRICT_INNERTUBE_FILTERS = new Set([
+  'songs',
+  'song',
+  'videos',
+  'video',
+  'albums',
+  'album',
+  'artists',
+  'artist',
+  'playlists',
+  'playlist',
+  'community_playlists',
+  'featured_playlists',
+]);
+
+function mapJioSaavnTracksForResponse(rawTracks: any[], queryOrId: string, isChartOrTrending: boolean): any[] {
+  const filtered = rawTracks.filter((t: any) => {
+    const c = ContentQualityService.classify(t, isChartOrTrending, queryOrId);
+    return isChartOrTrending
+      ? (c.contentType !== 'ai_generated' && c.contentType !== 'creator_long_mix' && c.score > 10)
+      : (c.contentType !== 'ai_generated' && c.contentType !== 'creator_long_mix' && c.score > 10);
+  });
+  return filtered.map((t: any) => ({
+    id: t.id,
+    jiosaavnTrackId: t.jiosaavnTrackId || t.id,
+    videoId: (isChartOrTrending ? t.id : null) as string | null,
+    title: t.title,
+    artists: Array.isArray(t.artists) ? t.artists : [t.artist],
+    artist: t.artist,
+    album: t.album || null,
+    durationMs: t.durationMs,
+    duration: Math.round((t.durationMs || 180000) / 1000),
+    year: typeof t.year === 'number' ? t.year : parseInt(t.year || '0', 10) || null,
+    thumbnail: t.artworkUrl,
+    artworkUrl: t.artworkUrl,
+    provider: 'jiosaavn',
+    videoType: 'ATV' as const,
+    artistChannelId: null,
+    albumId: null,
+    availableForPlayback: true,
+  }));
+}
+
+function enrichWithVideoIdsAsync(tracks: any[], query: string): void {
+  if (!Array.isArray(tracks) || tracks.length === 0 || !query) return;
+  const targetTracks = tracks.slice(0, 20);
+  void (async () => {
+    try {
+      const ytSongs = await withTimeout(fetchFromInnertube('search', query, 'songs'), 5000).catch(() => null);
+      const candidates: any[] = ytSongs?.tracks || [];
+      if (candidates.length === 0) return;
+      for (const track of targetTracks) {
+        if (track.videoId) continue;
+        const key = normalizeTrackDedupeKey(track.title, track.artists || track.artist);
+        const match = candidates.find((c: any) =>
+          c?.videoId && normalizeTrackDedupeKey(c.title, c.artists || c.artist) === key
+        );
+        if (match?.videoId) {
+          track.videoId = match.videoId;
+        }
+      }
+    } catch {
+      // Silent background enrichment failure
+    }
+  })();
+}
+
+function pickBestResult(ytmApiData: any, jioTracks: any[], type: string, queryOrId: string): any | null {
+  if (ytmApiData && hasNonEmptyData(ytmApiData)) {
+    return ytmApiData;
+  }
+  if (Array.isArray(jioTracks) && jioTracks.length > 0) {
+    const isChartOrTrending = type === 'charts' || type === 'trending';
+    const sanitized = mapJioSaavnTracksForResponse(jioTracks, queryOrId, isChartOrTrending);
+    if (sanitized.length > 0) {
+      if (type === 'charts') return { tracks: sanitized, charts: [] };
+      if (type === 'trending') return { tracks: sanitized };
+      if (type === 'search') {
+        enrichWithVideoIdsAsync(sanitized, queryOrId);
+        return {
+          tracks: sanitized,
+          albums: [],
+          playlists: [],
+          artists: [],
+          videos: [],
+          continuation: null,
+          query: queryOrId,
+        };
+      }
+    }
+  }
+  return null;
+}
+
 export async function fetchYtmData(type: string, queryOrId: string = '', filter?: string, continuation?: string): Promise<any> {
   if (continuation) {
     return fetchFromInnertube(type, queryOrId, filter, continuation);
   }
 
-  // 1. Parallel race between Innertube and YtMusicApi using Promise.allSettled
-  const [innertubeResult, ytmusicResult] = await Promise.allSettled([
-    withTimeout(fetchFromInnertube(type, queryOrId, filter, continuation), 4500),
-    withTimeout(fetchFromYtmusicApi(type, queryOrId, filter), 3000),
-  ]);
+  const normFilter = filter?.toLowerCase();
 
-  const innertubeVal = innertubeResult.status === 'fulfilled' ? innertubeResult.value : null;
-  const ytmusicVal = ytmusicResult.status === 'fulfilled' ? ytmusicResult.value : null;
-
-  let ytmData = (innertubeVal && hasNonEmptyData(innertubeVal))
-    ? innertubeVal
-    : ((ytmusicVal && hasNonEmptyData(ytmusicVal)) ? ytmusicVal : null);
-
-  // 2. JioSaavn Fallback (last resort for trending, charts, or new-releases if ytmData is empty)
-  if (!ytmData || !hasNonEmptyData(ytmData)) {
-    if (type === 'charts' || type === 'trending') {
-      const jioTracks = await fetchJioSaavnTrending(queryOrId || 'IN');
-      const filtered = jioTracks.filter((t: any) => {
-        const c = ContentQualityService.classify(t, true);
-        return c.contentType !== 'ai_generated' && c.contentType !== 'creator_long_mix' && c.score > 10;
-      });
-      const sanitized = filtered.map((t: any) => ({
-        videoId: t.id,
-        id: t.id,
-        title: t.title,
-        artists: Array.isArray(t.artists) ? t.artists : [t.artist],
-        artist: t.artist,
-        album: t.album || null,
-        durationMs: t.durationMs,
-        duration: Math.round(t.durationMs / 1000),
-        year: typeof t.year === 'number' ? t.year : parseInt(t.year || '0', 10) || null,
-        thumbnail: t.artworkUrl,
-        artworkUrl: t.artworkUrl,
-        provider: 'jiosaavn',
-        videoType: 'ATV' as const,
-        artistChannelId: null,
-        albumId: null,
-        availableForPlayback: true,
-      }));
-      if (type === 'charts') {
-        return { tracks: sanitized, charts: [] };
-      } else {
-        return { tracks: sanitized };
-      }
-    } else if (type === 'search' && (!filter || filter === 'songs')) {
-      const jioTracks = await fetchJioSaavnSearch(queryOrId);
-      const filtered = jioTracks.filter((t: any) => {
-        const c = ContentQualityService.classify(t, false, queryOrId);
-        return c.contentType !== 'ai_generated' && c.contentType !== 'creator_long_mix' && c.score > 10;
-      });
-      const sanitized = filtered.map((t: any) => ({
-        videoId: t.id,
-        id: t.id,
-        title: t.title,
-        artists: Array.isArray(t.artists) ? t.artists : [t.artist],
-        artist: t.artist,
-        album: t.album || null,
-        durationMs: t.durationMs,
-        duration: Math.round(t.durationMs / 1000),
-        year: typeof t.year === 'number' ? t.year : parseInt(t.year || '0', 10) || null,
-        thumbnail: t.artworkUrl,
-        artworkUrl: t.artworkUrl,
-        provider: 'youtube_music',
-        videoType: 'ATV' as const,
-        artistChannelId: null,
-        albumId: null,
-        availableForPlayback: true,
-      }));
-      return {
-        tracks: sanitized,
-        albums: [],
-        playlists: [],
-        artists: [],
-        continuation: null,
-        query: queryOrId,
-      };
+  // Route 1: Strict InnerTube-only categories (songs, videos, albums, artists, playlists)
+  if (type === 'search' && normFilter && STRICT_INNERTUBE_FILTERS.has(normFilter)) {
+    const ytRes = await withTimeout(fetchFromInnertube('search', queryOrId, normFilter), 3500).catch(() => null);
+    if (ytRes && hasNonEmptyData(ytRes)) {
+      return ytRes;
     }
+    return { tracks: [], videos: [], albums: [], artists: [], playlists: [], continuation: null, query: queryOrId };
   }
 
-  // Also fallback to JioSaavn if ytmData exists for search but tracks array is empty
-  if (type === 'search' && (!filter || filter === 'songs') && (!ytmData?.tracks || ytmData.tracks.length === 0)) {
-    const jioTracks = await fetchJioSaavnSearch(queryOrId);
-    if (jioTracks.length > 0) {
-      const filtered = jioTracks.filter((t: any) => {
-        const c = ContentQualityService.classify(t, false, queryOrId);
-        return c.contentType !== 'ai_generated' && c.contentType !== 'creator_long_mix' && c.score > 10;
-      });
-      const sanitized = filtered.map((t: any) => ({
-        videoId: t.id,
-        id: t.id,
-        title: t.title,
-        artists: Array.isArray(t.artists) ? t.artists : [t.artist],
-        artist: t.artist,
-        album: t.album || null,
-        durationMs: t.durationMs,
-        duration: Math.round(t.durationMs / 1000),
-        year: typeof t.year === 'number' ? t.year : parseInt(t.year || '0', 10) || null,
-        thumbnail: t.artworkUrl,
-        artworkUrl: t.artworkUrl,
-        provider: 'youtube_music',
-        videoType: 'ATV' as const,
-        artistChannelId: null,
-        albumId: null,
-        availableForPlayback: true,
-      }));
+  // Route 3: filter=all / home endpoints -> InnerTube primary (3500ms) ONLY;
+  // on failure/403/empty, fire YtMusicApi (2500ms) || JioSaavn (1500ms) in parallel.
+  let ytmData = await withTimeout(
+    fetchFromInnertube(type, queryOrId, filter, continuation),
+    3500
+  ).catch(() => null);
+
+  if (!ytmData || !hasNonEmptyData(ytmData)) {
+    console.info(`[fetchYtmData] InnerTube failed/empty for type=${type} filter=${normFilter || 'all'}; firing YtMusicApi || JioSaavn`);
+    const canUseJioSaavn =
+      type === 'charts' ||
+      type === 'trending' ||
+      (type === 'search' && (!normFilter || normFilter === 'all'));
+
+    const [ytmApiRes, jioRes] = await Promise.all([
+      withTimeout(fetchFromYtmusicApi(type, queryOrId, filter), 2500).catch(() => null),
+      canUseJioSaavn
+        ? ((type === 'charts' || type === 'trending')
+            ? withTimeout(fetchJioSaavnTrending(queryOrId || 'IN'), 1500).catch(() => [] as any[])
+            : fetchJioSaavnSearch(queryOrId, 1500))
+        : Promise.resolve([] as any[]),
+    ]);
+
+    ytmData = pickBestResult(ytmApiRes, jioRes, type, queryOrId);
+  }
+
+  // If filter=all returned albums/artists from InnerTube but tracks array is empty, fill tracks from JioSaavn.
+  if (type === 'search' && (!normFilter || normFilter === 'all') && ytmData && (!ytmData.tracks || ytmData.tracks.length === 0)) {
+    const jioRaw = await fetchJioSaavnSearch(queryOrId, 1500);
+    const jioSanitized = mapJioSaavnTracksForResponse(jioRaw, queryOrId, false);
+    if (jioSanitized.length > 0) {
+      enrichWithVideoIdsAsync(jioSanitized, queryOrId);
       return {
-        tracks: sanitized,
-        albums: ytmData?.albums || [],
-        playlists: ytmData?.playlists || [],
-        artists: ytmData?.artists || [],
-        continuation: null,
-        query: queryOrId,
+        ...ytmData,
+        tracks: jioSanitized,
       };
     }
   }
 
   if (ytmData) return ytmData;
 
-  // Fallbacks if both fail
+  // Fallbacks if all providers fail
   if (type === 'search') return { tracks: [], albums: [], artists: [], continuation: null, query: queryOrId };
   if (type === 'playlists') return { playlists: [] };
   if (type === 'trending') return { tracks: [] };
@@ -1593,11 +1789,11 @@ youtubeRoutes.get('/search', async (c) => {
   }
   const cleanQ = query.trim();
 
-  const cacheKey = `${CACHE_VERSION}:${cleanQ.toLowerCase()}:${region}:${hl}:${filter || 'all'}`;
+  const cacheKey = buildSearchCacheKey(cleanQ, filter, region, hl);
   if (!continuation) {
-    const cached = searchCache.get(cacheKey);
-    if (cached && Date.now() < cached.expiresAt) {
-      return c.json(cached.data);
+    const cached = getCachedSearch(cacheKey);
+    if (cached) {
+      return c.json(cached);
     }
   }
 
@@ -1623,7 +1819,7 @@ youtubeRoutes.get('/search', async (c) => {
   artists = artists.filter(isValidItem);
 
   // If "all" search and videos/playlists/albums/artists are missing, fetch concurrently
-  if (!filter && !continuation) {
+  if ((!filter || filter.toLowerCase() === 'all') && !continuation) {
     const missingTasks: Promise<any>[] = [];
     if (artists.length === 0) {
       missingTasks.push(
@@ -1708,14 +1904,7 @@ youtubeRoutes.get('/search', async (c) => {
 
   const hasAnyItems = tracks.length > 0 || albums.length > 0 || artists.length > 0 || videos.length > 0 || playlists.length > 0;
   if (!continuation && hasAnyItems) {
-    searchCache.set(cacheKey, {
-      data: responseData,
-      expiresAt: Date.now() + SEARCH_CACHE_TTL_MS
-    });
-    searchCacheWrites++;
-    if (searchCacheWrites % 50 === 0) {
-      pruneSearchCache();
-    }
+    setCachedSearch(cacheKey, responseData);
   }
 
   return c.json(responseData);

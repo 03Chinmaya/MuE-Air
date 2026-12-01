@@ -12,6 +12,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -39,7 +41,7 @@ import androidx.compose.material.icons.filled.AllInclusive
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
@@ -48,19 +50,30 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -76,10 +89,18 @@ import com.mue.core.design.LocalHazeState
 import com.mue.core.design.MutedGrey
 import com.mue.core.design.PureBlack
 import com.mue.core.design.PureWhite
+import com.mue.core.design.ImmersiveBackgroundMode
+import com.mue.core.design.LocalImmersiveBackgroundMode
 import com.mue.core.design.ThinSlider
-import com.mue.core.design.liquidGlass
+import com.mue.core.design.TrackImmersiveBackground
+import com.mue.core.design.chromeBorderColor
+import com.mue.core.design.chromeSurfaceColor
+import com.mue.core.design.specularPress
+import com.mue.core.design.trackGradientScrim
 import com.mue.core.model.ProviderId
+import com.mue.core.model.TieredQueue
 import com.mue.core.model.Track
+import kotlinx.coroutines.launch
 
 private fun formatTime(ms: Long): String {
     val totalSeconds = (ms / 1000).coerceAtLeast(0)
@@ -193,25 +214,33 @@ private val defaultAutoPlayTracks = listOf(
     )
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QueueSheet(
-    queue: List<Track>,
+    tieredQueue: TieredQueue = TieredQueue(),
     currentTrackId: String?,
     currentTrack: Track? = null,
     isPlaying: Boolean = false,
     positionMs: Long = 0L,
     durationMs: Long = 0L,
+    dominantColor: Color = Color.Unspecified,
+    artworkUrl: String? = null,
+    backgroundMode: ImmersiveBackgroundMode = LocalImmersiveBackgroundMode.current,
     currentLyricLine: String? = null,
     onSeekTo: (Long) -> Unit = {},
     onPlayPause: () -> Unit = {},
     onPrevious: () -> Unit = {},
     onNext: () -> Unit = {},
     onTrackSelect: (Track) -> Unit,
+    onJumpToTierItem: ((TieredQueue.Tier, Int) -> Unit)? = null,
+    onRemoveUserQueueItem: ((Int) -> Track?)? = null,
+    onRestoreUserQueueItem: ((Track, Int) -> Unit)? = null,
     onRemoveFromQueue: ((Track) -> Unit)? = null,
     onOpenLyrics: () -> Unit = {},
     onListenTogether: (() -> Unit)? = null,
     audioRoute: String = "This phone",
     onSelectAudioDevice: ((AudioDeviceInfo?) -> Unit)? = null,
+    isQueuePrefetching: Boolean = false,
     onDismiss: () -> Unit
 ) {
     BackHandler(enabled = true) {
@@ -220,24 +249,44 @@ fun QueueSheet(
 
     var showMenu by remember { mutableStateOf(false) }
     var showAudioOutputSheet by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
+    val flatQueue = tieredQueue.toFlatList()
     // Derive active playing track
-    val activeTrack = currentTrack ?: queue.firstOrNull { it.id == currentTrackId } ?: queue.firstOrNull()
+    val activeTrack = currentTrack ?: flatQueue.firstOrNull { it.id == currentTrackId } ?: flatQueue.firstOrNull()
 
-    // Up next tracks excluding current track
-    val upcomingQueue = queue.filter { it.id != activeTrack?.id }
-    val displayedAutoPlay = if (upcomingQueue.isNotEmpty()) upcomingQueue else defaultAutoPlayTracks
+    val autoplayItems = if (
+        tieredQueue.context.items.isEmpty() &&
+        tieredQueue.user.items.isEmpty() &&
+        tieredQueue.autoplay.items.isEmpty()
+    ) {
+        defaultAutoPlayTracks
+    } else {
+        tieredQueue.autoplay.items
+    }
+
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val chromeSurface = chromeSurfaceColor(isLight)
+    val chromeBorder = chromeBorderColor(isLight)
+    val sheetGradientBrush = trackGradientScrim(dominantColor, isLight, intensity = 0.85f)
+    val sheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .liquidGlass(
-                hazeState = LocalHazeState.current,
-                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-            )
+            .clip(sheetShape)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
+        TrackImmersiveBackground(
+            mode = backgroundMode,
+            dominantColor = dominantColor,
+            artworkUrl = activeTrack?.artworkUrl ?: artworkUrl,
+            isLight = isLight,
+            shape = sheetShape,
+            modifier = Modifier.matchParentSize()
+        )
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -251,7 +300,7 @@ fun QueueSheet(
                     .width(36.dp)
                     .height(4.dp)
                     .clip(RoundedCornerShape(2.dp))
-                    .background(Color.White.copy(alpha = 0.35f))
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
                     .clickable { onDismiss() }
             )
             Spacer(modifier = Modifier.height(16.dp))
@@ -265,7 +314,7 @@ fun QueueSheet(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF242426)),
+                        .background(chromeSurface),
                     contentAlignment = Alignment.Center
                 ) {
                     if (!activeTrack?.artworkUrl.isNullOrEmpty()) {
@@ -283,7 +332,7 @@ fun QueueSheet(
                         Icon(
                             imageVector = Icons.Default.MusicNote,
                             contentDescription = null,
-                            tint = MutedGrey,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -294,14 +343,14 @@ fun QueueSheet(
                         text = activeTrack?.title ?: "No track playing",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = PureWhite,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = activeTrack?.artist ?: "Unknown artist",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MutedGrey,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -310,26 +359,38 @@ fun QueueSheet(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF2C2C2E))
+                        .specularPress(shape = CircleShape, enabled = true, intensity = 0.8f)
                         .clickable { showMenu = true },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Default.MoreHoriz,
+                        imageVector = Icons.Default.MoreVert,
                         contentDescription = "Options",
-                        tint = PureWhite,
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(20.dp)
                     )
                     DropdownMenu(
                         expanded = showMenu,
-                        onDismissRequest = { showMenu = false }
+                        onDismissRequest = { showMenu = false },
+                        containerColor = Color.Transparent
                     ) {
-                        DropdownMenuItem(
-                            text = { Text("Clear Queue") },
-                            onClick = {
-                                showMenu = false
-                            }
-                        )
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(sheetGradientBrush)
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "Clear Queue",
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                onClick = {
+                                    showMenu = false
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -341,7 +402,7 @@ fun QueueSheet(
                 text = "Queue",
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
-                color = PureWhite,
+                color = MaterialTheme.colorScheme.onSurface,
                 fontSize = 24.sp
             )
 
@@ -352,14 +413,14 @@ fun QueueSheet(
                 text = "Now playing",
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = PureWhite.copy(alpha = 0.6f)
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(modifier = Modifier.height(10.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF1E1E20).copy(alpha = 0.6f))
+                    .background(chromeSurface)
                     .padding(vertical = 8.dp, horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -367,7 +428,7 @@ fun QueueSheet(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF2A2A2C)),
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center
                 ) {
                     if (!activeTrack?.artworkUrl.isNullOrEmpty()) {
@@ -385,7 +446,7 @@ fun QueueSheet(
                         Icon(
                             imageVector = Icons.Default.MusicNote,
                             contentDescription = null,
-                            tint = MutedGrey,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -396,20 +457,21 @@ fun QueueSheet(
                         text = activeTrack?.title ?: "Track Title",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Bold,
-                        color = PureWhite,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = activeTrack?.artist ?: "Artist Name",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MutedGrey,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
                 AnimatedPlayingBars(
                     isPlaying = isPlaying,
+                    color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(horizontal = 6.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
@@ -422,155 +484,222 @@ fun QueueSheet(
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Remove",
-                        tint = MutedGrey,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            // 3. AutoPlay Section
-            Row(
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Default.AllInclusive,
-                    contentDescription = null,
-                    tint = PureWhite,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "AutoPlay",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = PureWhite
-                )
+            // Tiered Queue List (Context -> User -> Autoplay)
+            val listState = rememberLazyListState()
+            LaunchedEffect(tieredQueue.currentTier, tieredQueue.currentIndex) {
+                listState.animateScrollToItem(0)
             }
-            Text(
-                text = "Similar music, selected to play next",
-                style = MaterialTheme.typography.bodySmall,
-                color = MutedGrey,
-                fontSize = 12.sp
-            )
 
-            Spacer(modifier = Modifier.height(12.dp))
+            val upcomingContext = if (tieredQueue.currentTier == TieredQueue.Tier.CONTEXT) {
+                tieredQueue.context.items
+                    .mapIndexed { idx, t -> idx to t }
+                    .drop(tieredQueue.currentIndex.coerceAtLeast(0))
+            } else emptyList()
 
-            // 4. Upcoming Tracks List
+            val upcomingUser = when (tieredQueue.currentTier) {
+                TieredQueue.Tier.CONTEXT -> tieredQueue.user.items.mapIndexed { idx, t -> idx to t }
+                TieredQueue.Tier.USER -> tieredQueue.user.items
+                    .mapIndexed { idx, t -> idx to t }
+                    .drop(tieredQueue.currentIndex.coerceAtLeast(0))
+                TieredQueue.Tier.AUTOPLAY -> emptyList()
+            }
+
+            val upcomingAutoplay = if (tieredQueue.currentTier == TieredQueue.Tier.AUTOPLAY) {
+                autoplayItems
+                    .mapIndexed { idx, t -> idx to t }
+                    .drop(tieredQueue.currentIndex.coerceAtLeast(0))
+            } else {
+                autoplayItems.mapIndexed { idx, t -> idx to t }
+            }
+
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                itemsIndexed(displayedAutoPlay, key = { _, item -> item.id }) { _, track ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onTrackSelect(track) }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // Drag handle
-                        ReorderHandle(modifier = Modifier.padding(end = 12.dp, start = 4.dp))
+                if (upcomingContext.isNotEmpty()) {
+                    item(key = "header_context") {
+                        Text(
+                            text = "Playing from ${tieredQueue.context.origin}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                        )
+                    }
+                    itemsIndexed(
+                        upcomingContext,
+                        key = { _, (originalIndex, item) -> "ctx_${originalIndex}_${item.id}" }
+                    ) { _, (originalIndex, track) ->
+                        QueueTrackRow(
+                            track = track,
+                            isCurrent = track.id == currentTrackId,
+                            onClick = {
+                                onJumpToTierItem?.invoke(TieredQueue.Tier.CONTEXT, originalIndex) ?: onTrackSelect(track)
+                            },
+                            onRemove = { onRemoveFromQueue?.invoke(track) }
+                        )
+                    }
+                }
 
-                        // Artwork
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0xFF242426)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (!track.artworkUrl.isNullOrEmpty()) {
-                                AsyncImage(
-                                    model = ImageRequest.Builder(LocalContext.current)
-                                        .data(track.artworkUrl)
-                                        .size(128)
-                                        .crossfade(true)
-                                        .build(),
-                                    contentDescription = track.title,
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Crop
-                                )
+                if (upcomingUser.isNotEmpty()) {
+                    item(key = "header_user") {
+                        Text(
+                            text = "Next in queue",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+                        )
+                    }
+                    itemsIndexed(
+                        upcomingUser,
+                        key = { _, (originalIndex, item) -> "usr_${originalIndex}_${item.id}" }
+                    ) { _, (originalIndex, track) ->
+                        val handleUserRemove: () -> Unit = {
+                            val removed = onRemoveUserQueueItem?.invoke(originalIndex)
+                            if (removed != null) {
+                                scope.launch {
+                                    snackbarHostState.currentSnackbarData?.dismiss()
+                                    val result = snackbarHostState.showSnackbar(
+                                        message = "Removed ${removed.title}",
+                                        actionLabel = "Undo",
+                                        duration = SnackbarDuration.Short
+                                    )
+                                    if (result == SnackbarResult.ActionPerformed) {
+                                        onRestoreUserQueueItem?.invoke(removed, originalIndex)
+                                    }
+                                }
                             } else {
-                                Icon(
-                                    imageVector = Icons.Default.MusicNote,
-                                    contentDescription = null,
-                                    tint = MutedGrey,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                onRemoveFromQueue?.invoke(track)
                             }
                         }
+                        val dismissState = rememberSwipeToDismissBoxState(
+                            confirmValueChange = { value ->
+                                if (value != SwipeToDismissBoxValue.Settled) {
+                                    handleUserRemove()
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                        )
+                        SwipeToDismissBox(
+                            state = dismissState,
+                            backgroundContent = {},
+                            content = {
+                                QueueTrackRow(
+                                    track = track,
+                                    isCurrent = track.id == currentTrackId,
+                                    onClick = {
+                                        onJumpToTierItem?.invoke(TieredQueue.Tier.USER, originalIndex)
+                                            ?: onTrackSelect(track)
+                                    },
+                                    onRemove = handleUserRemove
+                                )
+                            }
+                        )
+                    }
+                }
 
-                        Spacer(modifier = Modifier.width(12.dp))
-
-                        // Title & Artist
-                        Column(modifier = Modifier.weight(1f)) {
+                if (upcomingAutoplay.isNotEmpty()) {
+                    item(key = "header_autoplay") {
+                        Column(modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.AllInclusive,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Autoplay",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                             Text(
-                                text = track.title,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = PureWhite,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = track.artist,
+                                text = "Similar music, selected to play next",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MutedGrey,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 12.sp
                             )
                         }
-
-                        // Remove X Button
-                        IconButton(
-                            onClick = { onRemoveFromQueue?.invoke(track) },
-                            modifier = Modifier.size(32.dp)
+                    }
+                    itemsIndexed(
+                        upcomingAutoplay,
+                        key = { _, (originalIndex, item) -> "auto_${originalIndex}_${item.id}" }
+                    ) { _, (originalIndex, track) ->
+                        QueueTrackRow(
+                            track = track,
+                            isCurrent = track.id == currentTrackId,
+                            onClick = {
+                                onJumpToTierItem?.invoke(TieredQueue.Tier.AUTOPLAY, originalIndex)
+                                    ?: onTrackSelect(track)
+                            },
+                            onRemove = { onRemoveFromQueue?.invoke(track) }
+                        )
+                    }
+                } else if (isQueuePrefetching && tieredQueue.autoplay.items.isEmpty()) {
+                    item(key = "autoplay_loading_shimmer") {
+                        val pulseTransition = rememberInfiniteTransition(label = "QueueShimmer")
+                        val pulseAlpha by pulseTransition.animateFloat(
+                            initialValue = 0.25f,
+                            targetValue = 0.7f,
+                            animationSpec = infiniteRepeatable(
+                                tween(750, easing = LinearEasing),
+                                RepeatMode.Reverse
+                            ),
+                            label = "QueueShimmerAlpha"
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Remove",
-                                tint = MutedGrey,
-                                modifier = Modifier.size(18.dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(PureWhite.copy(alpha = pulseAlpha * 0.25f))
                             )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Loading queue\u2026",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MutedGrey.copy(alpha = pulseAlpha)
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.55f)
+                                        .height(8.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(PureWhite.copy(alpha = pulseAlpha * 0.2f))
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // 5. Lyrics Preview Row
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { onOpenLyrics() }
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = currentLyricLine ?: "Jo tum mere ho",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = PureWhite.copy(alpha = 0.9f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = PureWhite.copy(alpha = 0.5f),
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-
             Spacer(modifier = Modifier.height(8.dp))
 
-            // 6. Seekbar
+            // 5. Seekbar
             ThinSlider(
                 value = if (durationMs > 0) positionMs.toFloat() / durationMs.toFloat() else 0f,
                 onValueChange = { frac ->
@@ -578,6 +707,8 @@ fun QueueSheet(
                     onSeekTo(target)
                 },
                 onValueChangeFinished = {},
+                activeColor = MaterialTheme.colorScheme.onSurface,
+                inactiveColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f),
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(modifier = Modifier.height(4.dp))
@@ -588,156 +719,18 @@ fun QueueSheet(
                 Text(
                     text = formatTime(positionMs),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MutedGrey,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 12.sp
                 )
                 val remainingMs = (durationMs - positionMs).coerceAtLeast(0L)
                 Text(
                     text = "-${formatTime(remainingMs)}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MutedGrey,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 12.sp
                 )
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // 7. Transport Controls: Previous, Play/Pause, Next
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = onPrevious,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.SkipPrevious,
-                        contentDescription = "Previous",
-                        tint = PureWhite,
-                        modifier = Modifier.size(38.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(36.dp))
-                Box(
-                    modifier = Modifier
-                        .size(60.dp)
-                        .clip(CircleShape)
-                        .clickable { onPlayPause() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause" else "Play",
-                        tint = PureWhite,
-                        modifier = Modifier.size(48.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(36.dp))
-                IconButton(
-                    onClick = onNext,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.SkipNext,
-                        contentDescription = "Next",
-                        tint = PureWhite,
-                        modifier = Modifier.size(38.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // 8. Bottom Dock
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onOpenLyrics) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Subject,
-                        contentDescription = "Lyrics",
-                        tint = PureWhite.copy(alpha = 0.75f),
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
-
-                // Center floating glass pill with Audio Output Wave & Listen Together
-                Row(
-                    modifier = Modifier
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(32.dp))
-                        .background(Color(0xFF242426).copy(alpha = 0.85f))
-                        .liquidGlass(cornerRadius = 32.dp)
-                        .padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Box(
-                        modifier = Modifier.size(28.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.GraphicEq,
-                            contentDescription = "Audio Output",
-                            tint = PureWhite.copy(alpha = 0.85f),
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .width(1.dp)
-                            .height(18.dp)
-                            .background(Color(0xFF38383A))
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clickable { onListenTogether?.invoke() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            painter = painterResource(id = com.mue.core.design.R.drawable.ic_listen_together),
-                            contentDescription = "Listen Together",
-                            tint = PureWhite,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-
-                // Queue icon with active circular highlight in QueueSheet
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF38383A).copy(alpha = 0.8f))
-                        .clickable { onDismiss() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.QueueMusic,
-                        contentDescription = "Close Queue",
-                        tint = PureWhite,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = audioRoute,
-                style = MaterialTheme.typography.bodySmall,
-                color = MutedGrey,
-                fontSize = 11.sp,
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .clickable {
-                        showAudioOutputSheet = true
-                    }
-            )
             Spacer(modifier = Modifier.height(8.dp))
         }
 
@@ -750,6 +743,97 @@ fun QueueSheet(
                     showAudioOutputSheet = false
                 },
                 onDismiss = { showAudioOutputSheet = false }
+            )
+        }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 16.dp)
+        )
+    }
+}
+
+@Composable
+private fun QueueTrackRow(
+    track: Track,
+    isCurrent: Boolean = false,
+    onClick: () -> Unit,
+    onRemove: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (isCurrent) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
+            .clickable { onClick() }
+            .padding(vertical = 4.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ReorderHandle(
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(end = 12.dp, start = 4.dp)
+        )
+
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center
+        ) {
+            if (!track.artworkUrl.isNullOrEmpty()) {
+                AsyncImage(
+                    model = ImageRequest.Builder(LocalContext.current)
+                        .data(track.artworkUrl)
+                        .size(128)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = track.title,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Default.MusicNote,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = track.artist,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        IconButton(
+            onClick = onRemove,
+            modifier = Modifier.size(32.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = "Remove",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
             )
         }
     }

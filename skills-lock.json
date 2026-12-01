@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "skills": {
+    "lore": {
+      "source": "opum-ai/profile-skills",
+      "sourceType": "github",
+      "skillPath": ".claude/skills/lore/SKILL.md",
+      "computedHash": "a22dc1142cd3db48b5582d2fc71ee5f2699d93e7c62a4d262d611b9c39b8780b"
+    },
+    "perf-ci": {
+      "source": "opum-ai/profile-skills",
+      "sourceType": "github",
+      "skillPath": "skills/perf-ci/SKILL.md",
+      "computedHash": "98e9f4143e924aae9ece736428b7c8ba124e9eb1a7e519352e288a4168dd9632"
+    },
+    "perf-measure": {
+      "source": "opum-ai/profile-skills",
+      "sourceType": "github",
+      "skillPath": "skills/perf-measure/SKILL.md",
+      "computedHash": "f8b0cb0472f52e80ba3e5de062e3260c1811d911954ea16938ca80c7f6b0110b"
+    },
+    "perf-optimize": {
+      "source": "opum-ai/profile-skills",
+      "sourceType": "github",
+      "skillPath": "skills/perf-optimize/SKILL.md",
+      "computedHash": "2214d15c3b681250fcd9e2c24b8260ff47ebf0a87bf2febee5bddcffcd48f56a"
+    },
+    "quest": {
+      "source": "opum-ai/profile-skills",
+      "sourceType": "github",
+      "skillPath": ".claude/skills/quest/SKILL.md",
+      "computedHash": "7f7d41d3cc2e0fdfcd896eb555ada67c3a78f8af04f7095936fc1d842bce0351"
+    },
+    "security-audit": {
+      "source": "cloudflare/security-audit-skill",
+      "sourceType": "github",
+      "skillPath": "skills/security-audit/SKILL.md",
+      "computedHash": "e6b2e317de75da97e9de18d842982994803f3a67a4a6d8154a82323dc3de8528"
+    }
+  }
+}

@@ -201,5 +201,13 @@ class ArtistViewModel @Inject constructor(
             playerController.playQueue(tracks, 0, artistName)
         }
     }
+
+    fun addToUserQueue(track: Track) {
+        playerController.addToUserQueue(track)
+    }
+
+    fun playNextInUserQueue(track: Track) {
+        playerController.playNextInUserQueue(track)
+    }
 }
 

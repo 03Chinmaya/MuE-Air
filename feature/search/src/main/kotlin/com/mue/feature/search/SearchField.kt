@@ -21,12 +21,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
@@ -47,10 +49,19 @@ fun SearchField(
     modifier: Modifier = Modifier,
     placeholder: String = "Search songs, artists, albums...",
     focusRequester: FocusRequester = remember { FocusRequester() },
-    autoFocus: Boolean = false
+    autoFocus: Boolean = false,
+    isSuggestionsLoading: Boolean = false,
+    onFocusChanged: (Boolean) -> Unit = {}
 ) {
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(autoFocus) {
+        if (autoFocus && query.isBlank()) {
+            focusRequester.requestFocus()
+            keyboardController?.show()
+        }
+    }
 
     val submit: () -> Unit = {
         onSubmit()
@@ -106,6 +117,17 @@ fun SearchField(
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(focusRequester)
+                    .onFocusChanged { onFocusChanged(it.isFocused) }
+            )
+        }
+
+        if (isSuggestionsLoading) {
+            androidx.compose.material3.CircularProgressIndicator(
+                strokeWidth = 1.5.dp,
+                color = MutedGrey,
+                modifier = Modifier
+                    .padding(end = 6.dp)
+                    .size(12.dp)
             )
         }
 

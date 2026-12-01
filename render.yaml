@@ -42,3 +42,9 @@ services:
         sync: false
       - key: ALLOWED_ORIGINS
         sync: false
+      - key: TRUST_PROXY
+        value: "true"
+      - key: YTMUSIC_SIDECAR_URL
+        sync: false
+      - key: SIDECAR_SECRET
+        sync: false

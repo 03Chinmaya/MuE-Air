@@ -23,18 +23,24 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import com.mue.core.design.LocalTabReselectFlow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +56,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.request.allowHardware
 import coil3.request.crossfade
 import com.mue.core.design.DarkGrey
 import com.mue.core.design.HeroCard
@@ -70,43 +77,36 @@ private val HOME_TITLE_LIFT = 28.dp
 fun HomeScreen(
     viewModel: HomeViewModel = hiltViewModel(),
     onTrackClick: (Track, List<Track>, String) -> Unit = { track, queue, source -> viewModel.playTrack(track, queue, source) },
-    onPlaylistClick: (Track) -> Unit = {},
+    onPlaylistClick: (Track, Boolean) -> Unit = { _, _ -> },
+    onAlbumClick: (Track) -> Unit = {},
     onNavigateToArtist: (String) -> Unit = {}
 ) {
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
-    val error by viewModel.error.collectAsStateWithLifecycle()
-    val sections by viewModel.dynamicSections.collectAsStateWithLifecycle()
-    val followedArtists by viewModel.followedArtists.collectAsStateWithLifecycle()
+    val sectionIds by viewModel.sectionOrder.collectAsStateWithLifecycle()
 
-    val context = LocalContext.current
-    LaunchedEffect(sections) {
-        if (sections.isNotEmpty()) {
-            val imageLoader = SingletonImageLoader.get(context)
-            sections.forEach { section ->
-                section.items.take(8).forEach { track ->
-                    val url = track.artworkUrl
-                    if (!url.isNullOrBlank()) {
-                        imageLoader.enqueue(
-                            ImageRequest.Builder(context)
-                                .data(url)
-                                .build()
-                        )
-                    }
+    val listState = rememberLazyListState()
+    val reselectFlow = LocalTabReselectFlow.current
+    val coroutineScope = rememberCoroutineScope()
+
+    LaunchedEffect(reselectFlow) {
+        reselectFlow?.collect { route ->
+            if (route == "home") {
+                if (listState.firstVisibleItemIndex > 0) {
+                    coroutineScope.launch { listState.animateScrollToItem(0) }
+                } else {
+                    viewModel.retry()
                 }
             }
         }
     }
 
-    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val listState = rememberLazyListState()
-
-    LaunchedEffect(error) {
-        if (error != null) {
-            listState.animateScrollToItem(0)
-        }
-    }
-
-    LazyColumn(
+    @OptIn(ExperimentalMaterial3Api::class)
+    PullToRefreshBox(
+        isRefreshing = isLoading,
+        onRefresh = { viewModel.retry() },
+        modifier = Modifier.fillMaxSize()
+    ) {
+        LazyColumn(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
@@ -118,7 +118,7 @@ fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // Loading Shimmer Skeletons
-        if (isLoading && sections.isEmpty()) {
+        if (isLoading && sectionIds.isEmpty()) {
             item(key = "skeleton_hero") {
                 Column(modifier = Modifier.padding(bottom = 8.dp)) {
                     SkeletonLine(
@@ -170,122 +170,230 @@ fun HomeScreen(
             }
         }
 
-        // Error State Banner with Retry
-        if (error != null && !isLoading) {
-            item(key = "home_error_banner") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = error ?: "Failed to load music",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Box(
+        // Error State Banner with Retry (isolated collector so error changes don't recompose sections)
+        item(key = "home_error_banner") {
+            HomeErrorBannerSlot(
+                viewModel = viewModel,
+                onErrorVisible = {
+                    coroutineScope.launch { listState.animateScrollToItem(0) }
+                }
+            )
+        }
+
+        // Followed Artists Carousel (isolated collector)
+        item(key = "followed_artists_slot") {
+            FollowedArtistsCarouselSlot(
+                viewModel = viewModel,
+                onNavigateToArtist = onNavigateToArtist
+            )
+        }
+
+        // Per-Section Dynamic Slots: each slot observes only its own section slice
+        items(sectionIds, key = { it }) { sectionId ->
+            HomeSectionSlot(
+                sectionId = sectionId,
+                viewModel = viewModel,
+                onTrackClick = onTrackClick,
+                onPlaylistClick = onPlaylistClick,
+                onAlbumClick = onAlbumClick
+            )
+        }
+        }
+    }
+}
+
+@Composable
+private fun HomeErrorBannerSlot(
+    viewModel: HomeViewModel,
+    onErrorVisible: () -> Unit
+) {
+    val error by viewModel.error.collectAsStateWithLifecycle()
+    val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
+    LaunchedEffect(error) {
+        if (error != null) onErrorVisible()
+    }
+    if (error != null && !isLoading) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = error ?: "Failed to load music",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xFF2C2C2E))
+                    .applePressEffect()
+                    .clickable { viewModel.retry() }
+                    .padding(horizontal = 28.dp, vertical = 12.dp)
+            ) {
+                Text(
+                    text = "Retry",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = PureWhite,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FollowedArtistsCarouselSlot(
+    viewModel: HomeViewModel,
+    onNavigateToArtist: (String) -> Unit
+) {
+    val followedArtists by viewModel.followedArtists.collectAsStateWithLifecycle()
+    if (followedArtists.isNotEmpty()) {
+        Column {
+            SectionHeader(title = "Artists You Follow")
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+            ) {
+                items(followedArtists, key = { it.artistId }) { artist ->
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(Color(0xFF2C2C2E))
+                            .width(76.dp)
                             .applePressEffect()
-                            .clickable { viewModel.retry() }
-                            .padding(horizontal = 28.dp, vertical = 12.dp)
+                            .clickable { onNavigateToArtist(artist.artistId) }
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .size(72.dp)
+                                .clip(CircleShape)
+                                .background(DarkGrey),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (!artist.thumbnailUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(LocalContext.current)
+                                        .data(artist.thumbnailUrl)
+                                        .size(96, 96)
+                                        .allowHardware(true)
+                                        .crossfade(false)
+                                        .build(),
+                                    contentDescription = artist.name,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Crop
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Person,
+                                    contentDescription = artist.name,
+                                    tint = PureWhite.copy(alpha = 0.6f),
+                                    modifier = Modifier.size(36.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Retry",
-                            style = MaterialTheme.typography.labelLarge,
+                            text = artist.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
                             color = PureWhite,
-                            fontWeight = FontWeight.SemiBold
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             }
         }
+    }
+}
 
-        // Followed Artists Carousel
-        if (followedArtists.isNotEmpty()) {
-            item(key = "followed_artists_header") {
-                SectionHeader(title = "Artists You Follow")
-            }
-            item(key = "followed_artists_carousel") {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp)
-                ) {
-                    items(followedArtists, key = { it.artistId }) { artist ->
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .width(76.dp)
-                                .applePressEffect()
-                                .clickable { onNavigateToArtist(artist.artistId) }
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(72.dp)
-                                    .clip(CircleShape)
-                                    .background(DarkGrey),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (!artist.thumbnailUrl.isNullOrBlank()) {
-                                    AsyncImage(
-                                        model = ImageRequest.Builder(LocalContext.current)
-                                            .data(artist.thumbnailUrl)
-                                            .size(144)
-                                            .crossfade(true)
-                                            .build(),
-                                        contentDescription = artist.name,
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentScale = ContentScale.Crop
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Person,
-                                        contentDescription = artist.name,
-                                        tint = PureWhite.copy(alpha = 0.6f),
-                                        modifier = Modifier.size(36.dp)
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = artist.name,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = PureWhite,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+@Composable
+private fun HomeSectionSlot(
+    sectionId: String,
+    viewModel: HomeViewModel,
+    onTrackClick: (Track, List<Track>, String) -> Unit,
+    onPlaylistClick: (Track, Boolean) -> Unit,
+    onAlbumClick: (Track) -> Unit
+) {
+    val sectionFlow = remember(viewModel, sectionId) { viewModel.observeSection(sectionId) }
+    val section by sectionFlow.collectAsStateWithLifecycle(initialValue = null)
+    val resolved = section ?: return
+
+    when (resolved.type) {
+        "CONTINUE" -> ContinueListeningSection(
+            title = resolved.title,
+            tracks = resolved.items,
+            onTrackClick = { track -> onTrackClick(track, resolved.items, "Continue listening") },
+            onPlayNext = { track -> viewModel.playNextInUserQueue(track) },
+            onAddToQueue = { track -> viewModel.addToUserQueue(track) }
+        )
+        "QUICK_PICKS" -> QuickPicksSection(
+            tracks = resolved.items,
+            skeletonState = resolved.skeletonState,
+            onTrackClick = { track -> onTrackClick(track, resolved.items, "Quick Picks") },
+            onPlayNext = { track -> viewModel.playNextInUserQueue(track) },
+            onAddToQueue = { track -> viewModel.addToUserQueue(track) }
+        )
+        "IMPORTED_PLAYLISTS" -> ImportedPlaylistsSection(
+            playlists = resolved.items,
+            skeletonState = resolved.skeletonState,
+            onPlaylistClick = { playlist -> onPlaylistClick(playlist, true) }
+        )
+        "CAROUSEL" -> StandardCarouselSection(
+            title = resolved.title,
+            tracks = resolved.items,
+            skeletonState = resolved.skeletonState,
+            onTrackClick = { track ->
+                when (resolved.id) {
+                    "community_playlists" -> onPlaylistClick(track, false)
+                    "albums_singles" -> onAlbumClick(track)
+                    else -> onTrackClick(track, resolved.items, resolved.title)
                 }
             }
-        }
+        )
+    }
+}
 
-        // Dynamic Sections Loop
-        items(sections, key = { it.id }) { section ->
-            when (section.type) {
-                "QUICK_PICKS" -> QuickPicksSection(
-                    tracks = section.items,
-                    skeletonState = section.skeletonState,
-                    onTrackClick = { track -> onTrackClick(track, section.items, "Quick Picks") }
-                )
-                "IMPORTED_PLAYLISTS" -> ImportedPlaylistsSection(
-                    playlists = section.items,
-                    skeletonState = section.skeletonState,
-                    onPlaylistClick = { playlist -> onPlaylistClick(playlist) }
-                )
-                "CAROUSEL" -> StandardCarouselSection(
-                    title = section.title,
-                    tracks = section.items,
-                    skeletonState = section.skeletonState,
-                    onTrackClick = { track -> onTrackClick(track, section.items, section.title) }
-                )
+@Composable
+private fun ContinueListeningSection(
+    title: String,
+    tracks: List<Track>,
+    onTrackClick: (Track) -> Unit,
+    onPlayNext: ((Track) -> Unit)? = null,
+    onAddToQueue: ((Track) -> Unit)? = null
+) {
+    if (tracks.isEmpty()) return
+    Column(modifier = Modifier.padding(bottom = 8.dp)) {
+        SectionHeader(title = title)
+        val columns = remember(tracks) { tracks.take(10).chunked(3) }
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            itemsIndexed(columns, key = { _, col -> "cont_${col.first().id}" }) { colIdx, columnTracks ->
+                Column(
+                    modifier = Modifier.fillParentMaxWidth(0.85f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    columnTracks.forEachIndexed { rowIdx, track ->
+                        com.mue.core.design.BitChordTrackRow(
+                            title = track.title,
+                            artist = track.artist,
+                            artworkUrl = track.artworkUrl,
+                            index = colIdx * 3 + rowIdx,
+                            isPlaying = false,
+                            showIndex = false,
+                            onPlay = { onTrackClick(track) },
+                            onPlayNext = onPlayNext?.let { fn -> { fn(track) } },
+                            onAddToQueue = onAddToQueue?.let { fn -> { fn(track) } }
+                        )
+                    }
+                }
             }
         }
     }
@@ -301,6 +409,8 @@ fun QuickPicksSection(
     tracks: List<Track>,
     skeletonState: SkeletonState = SkeletonState.Content(tracks),
     onTrackClick: (Track) -> Unit,
+    onPlayNext: ((Track) -> Unit)? = null,
+    onAddToQueue: ((Track) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val displayTracks = when {
@@ -314,18 +424,25 @@ fun QuickPicksSection(
         if (displayTracks.isNotEmpty()) {
             val columns = remember(displayTracks) { displayTracks.take(21).chunked(3) }
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(columns, key = { col -> "col_${col.first().id}" }) { columnTracks ->
+                itemsIndexed(columns, key = { _, col -> "col_${col.first().id}" }) { colIdx, columnTracks ->
                     Column(
                         modifier = Modifier.fillParentMaxWidth(0.85f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        columnTracks.forEach { track ->
-                            CompactTrackRow(
-                                track = track,
-                                onClick = { onTrackClick(track) }
+                        columnTracks.forEachIndexed { rowIdx, track ->
+                            com.mue.core.design.BitChordTrackRow(
+                                title = track.title,
+                                artist = track.artist,
+                                artworkUrl = track.artworkUrl,
+                                index = colIdx * 3 + rowIdx,
+                                isPlaying = false,
+                                showIndex = false,
+                                onPlay = { onTrackClick(track) },
+                                onPlayNext = onPlayNext?.let { fn -> { fn(track) } },
+                                onAddToQueue = onAddToQueue?.let { fn -> { fn(track) } }
                             )
                         }
                     }
@@ -559,58 +676,5 @@ fun HomeTitle(
         verticalAlignment = Alignment.CenterVertically
     ) {
         MuEHeaderLogo(height = 24.dp)
-    }
-}
-
-/**
- * One row of Quick Picks' 4-to-a-column pager matching BitChord's CompactTrackRow.
- */
-@Composable
-fun CompactTrackRow(
-    track: Track,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .applePressEffect()
-            .clickable(onClick = onClick)
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        val artShape = RoundedCornerShape(8.dp)
-        AsyncImage(
-            model = ImageRequest.Builder(LocalContext.current)
-                .data(track.artworkUrl)
-                .size(128)
-                .crossfade(true)
-                .build(),
-            contentDescription = track.title,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(48.dp)
-                .clip(artShape)
-                .thumbnailBorder(artShape)
-                .background(DarkGrey)
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = track.title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onBackground,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = track.artist,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
     }
 }

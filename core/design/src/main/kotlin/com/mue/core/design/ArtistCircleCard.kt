@@ -28,6 +28,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.request.allowHardware
 import coil3.request.crossfade
 
 /**
@@ -62,8 +63,9 @@ fun ArtistCircleCard(
                 AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
                         .data(imageUrl)
-                        .crossfade(true)
-                        .size(256)
+                        .size(264, 264)
+                        .crossfade(false)
+                        .allowHardware(true)
                         .build(),
                     contentDescription = name,
                     contentScale = ContentScale.Crop,
@@ -73,13 +75,13 @@ fun ArtistCircleCard(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.White.copy(alpha = 0.08f)),
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = SfIcons.Person,
                         contentDescription = null,
-                        tint = PureWhite.copy(alpha = 0.5f),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(36.dp)
                     )
                 }
@@ -92,7 +94,7 @@ fun ArtistCircleCard(
             text = name,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.SemiBold,
-            color = PureWhite,
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
@@ -104,7 +106,7 @@ fun ArtistCircleCard(
             Text(
                 text = role,
                 style = MaterialTheme.typography.bodySmall,
-                color = MutedGrey,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center

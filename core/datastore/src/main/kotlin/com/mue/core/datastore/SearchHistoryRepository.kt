@@ -82,6 +82,32 @@ class SearchHistoryRepository @Inject constructor(
 
     private fun normalizeKey(raw: String): String = raw.trim().lowercase()
 
+    fun observeRecent(): Flow<List<Track>> =
+        searchHistoryDao.observeRecent()
+            .onStart { runCatching { migrateLegacyIfNeeded() } }
+            .map { entities ->
+                entities.mapNotNull { entity ->
+                    entity.trackJson?.let { decodeTrack(it) } ?: if (entity.type == "track" && entity.id.isNotBlank()) {
+                        Track(
+                            id = entity.id,
+                            title = entity.title,
+                            artist = entity.subtitle,
+                            album = "",
+                            artworkUrl = entity.artworkUrl,
+                            durationMs = 0L,
+                            provider = ProviderId.YOUTUBE_MUSIC,
+                            youtubeVideoId = entity.id
+                        )
+                    } else {
+                        null
+                    }
+                }
+            }
+
+    suspend fun record(track: Track) {
+        addTrackPlay(track)
+    }
+
     fun getRecentSearches(): Flow<List<SearchHistoryItem>> =
         searchHistoryDao.observeRecent()
             .onStart { runCatching { migrateLegacyIfNeeded() } }

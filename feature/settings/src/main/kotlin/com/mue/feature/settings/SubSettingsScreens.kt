@@ -1,6 +1,7 @@
 package com.mue.feature.settings
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,9 +12,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -86,6 +89,7 @@ fun GlassOptionRow(
     title: String,
     subtitle: String? = null,
     selected: Boolean,
+    swatchColors: List<Color> = emptyList(),
     onClick: () -> Unit
 ) {
     Row(
@@ -99,6 +103,23 @@ fun GlassOptionRow(
             Text(title, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyLarge)
             if (subtitle != null) {
                 Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        if (swatchColors.isNotEmpty()) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(end = 8.dp)
+            ) {
+                swatchColors.take(3).forEach { color ->
+                    Box(
+                        modifier = Modifier
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(color)
+                            .border(0.5.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                    )
+                }
             }
         }
         RadioButton(
@@ -123,8 +144,6 @@ fun PlaybackSettingsScreen(
     val loudnessNorm by viewModel.loudnessNorm.collectAsStateWithLifecycle()
     val bluetoothAvrcp by viewModel.bluetoothAvrcp.collectAsStateWithLifecycle()
     val losslessAudio by viewModel.losslessAudio.collectAsStateWithLifecycle()
-    val automix by viewModel.automix.collectAsStateWithLifecycle()
-    val spatialAudio by viewModel.spatialAudio.collectAsStateWithLifecycle()
 
     var sliderSeconds by remember(crossfadeSeconds) { mutableFloatStateOf(crossfadeSeconds.toFloat()) }
 
@@ -249,18 +268,6 @@ fun PlaybackSettingsScreen(
                 subtitle = "24-bit 96kHz FLAC studio quality",
                 checked = losslessAudio,
                 onCheckedChange = { viewModel.setLosslessAudio(it) }
-            )
-            GlassSwitchRow(
-                title = "Automix",
-                subtitle = "Seamless beat-matched AI track transitions",
-                checked = automix,
-                onCheckedChange = { viewModel.setAutomix(it) }
-            )
-            GlassSwitchRow(
-                title = "Spatial Audio",
-                subtitle = "Immersive multi-channel 3D soundstage",
-                checked = spatialAudio,
-                onCheckedChange = { viewModel.setSpatialAudio(it) }
             )
         }
 
@@ -408,6 +415,7 @@ fun LinkedDevicesScreen(
     val scrollState = rememberScrollState()
     val deviceHandoff by viewModel.deviceHandoff.collectAsStateWithLifecycle()
     val devices by viewModel.linkedDevices.collectAsStateWithLifecycle()
+    val settingsError by viewModel.error.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         viewModel.fetchLinkedDevices()
@@ -421,6 +429,15 @@ fun LinkedDevicesScreen(
             .verticalScroll(scrollState)
     ) {
         SubScreenHeader(title = "Linked Devices", onBack = onBack)
+
+        if (!settingsError.isNullOrBlank()) {
+            Text(
+                text = settingsError!!,
+                color = AccentRed,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+        }
 
         SettingsSection(title = "CROSS-DEVICE PLAYBACK") {
             GlassSwitchRow(
@@ -482,133 +499,6 @@ fun LinkedDevicesScreen(
                 }
             }
         }
-        }
-
-        Spacer(modifier = Modifier.height(32.dp))
-    }
-}
-
-@Composable
-fun AppearanceSettingsScreen(
-    onBack: () -> Unit,
-    viewModel: SettingsViewModel = hiltViewModel()
-) {
-    val scrollState = rememberScrollState()
-    val theme by viewModel.theme.collectAsStateWithLifecycle()
-    val fontSize by viewModel.fontSize.collectAsStateWithLifecycle()
-    val appLanguage by viewModel.appLanguage.collectAsStateWithLifecycle()
-    val reduceAnimation by viewModel.reduceAnimation.collectAsStateWithLifecycle()
-    val reduceDynamicBlur by viewModel.reduceDynamicBlur.collectAsStateWithLifecycle()
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .verticalScroll(scrollState)
-    ) {
-        SubScreenHeader(title = "Appearance & Accessibility", onBack = onBack)
-
-        SettingsSection(title = "APP LANGUAGE") {
-            GlassOptionRow(
-                title = "System Default",
-                subtitle = "Follows the device operating system language",
-                selected = appLanguage == "System Default",
-                onClick = { viewModel.setAppLanguage("System Default") }
-            )
-            GlassOptionRow(
-                title = "English",
-                subtitle = "English (United States / International)",
-                selected = appLanguage == "English",
-                onClick = { viewModel.setAppLanguage("English") }
-            )
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        SettingsSection(title = "APPEARANCE MODE") {
-            GlassOptionRow(
-                title = "System Default",
-                subtitle = "Follows your Android system light or dark appearance",
-                selected = theme == "System Default" || theme == "System",
-                onClick = { viewModel.setTheme("System Default") }
-            )
-            GlassOptionRow(
-                title = "Dark Mode",
-                subtitle = "Always use dark theme with deep contrast",
-                selected = theme != "Light" && theme != "Light Mode" && theme != "System Default" && theme != "System",
-                onClick = { viewModel.setTheme("Pure Black OLED") }
-            )
-            GlassOptionRow(
-                title = "Light Mode",
-                subtitle = "Clean Apple-styled light interface with bright surfaces",
-                selected = theme == "Light Mode" || theme == "Light",
-                onClick = { viewModel.setTheme("Light Mode") }
-            )
-        }
-
-        if (theme != "Light Mode" && theme != "Light") {
-            Spacer(modifier = Modifier.height(16.dp))
-            SettingsSection(title = "DARK COLOR PALETTE") {
-                GlassOptionRow(
-                    title = "Pure Black OLED",
-                    subtitle = "Absolute pitch black #000000 for maximum battery savings",
-                    selected = theme == "Pure Black OLED" || theme == "System Default",
-                    onClick = { viewModel.setTheme("Pure Black OLED") }
-                )
-                GlassOptionRow(
-                    title = "Deep Slate",
-                    subtitle = "Subtle dark slate accents with softened contrast",
-                    selected = theme == "Slate",
-                    onClick = { viewModel.setTheme("Slate") }
-                )
-                GlassOptionRow(
-                    title = "Liquid Glass",
-                    subtitle = "Dynamic color-reactive glass glow behind player controls",
-                    selected = theme == "Liquid Glass",
-                    onClick = { viewModel.setTheme("Liquid Glass") }
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        SettingsSection(title = "TEXT & FONT SCALE") {
-            GlassOptionRow(
-                title = "Small",
-                subtitle = "Compact text size for high information density",
-                selected = fontSize == "Small",
-                onClick = { viewModel.setFontSize("Small") }
-            )
-            GlassOptionRow(
-                title = "Medium (Default)",
-                subtitle = "Standard balanced typography scale",
-                selected = fontSize == "Medium",
-                onClick = { viewModel.setFontSize("Medium") }
-            )
-            GlassOptionRow(
-                title = "Large",
-                subtitle = "Enhanced legibility with larger titles and captions",
-                selected = fontSize == "Large",
-                onClick = { viewModel.setFontSize("Large") }
-            )
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        SettingsSection(title = "ACCESSIBILITY & MOTION") {
-            GlassSwitchRow(
-                title = "Reduce Animations",
-                subtitle = "Replaces spring physics and slide animations with instant cuts",
-                checked = reduceAnimation,
-                onCheckedChange = { viewModel.setReduceAnimation(it) }
-            )
-            GlassSwitchRow(
-                title = "Reduce Dynamic Blur",
-                subtitle = "Replaces liquid glass backdrop blurs with solid surfaces",
-                checked = reduceDynamicBlur,
-                onCheckedChange = { viewModel.setReduceDynamicBlur(it) }
-            )
         }
 
         Spacer(modifier = Modifier.height(32.dp))

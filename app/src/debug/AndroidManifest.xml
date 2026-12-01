@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Debug-only loopback Measure credentials so httpEventCollector initializes locally without hitting remote servers. -->
+        <meta-data
+            android:name="sh.measure.android.API_KEY"
+            android:value="msrsh_local_debug_only" />
+        <meta-data
+            android:name="sh.measure.android.API_URL"
+            android:value="http://127.0.0.1:1" />
+    </application>
+</manifest>

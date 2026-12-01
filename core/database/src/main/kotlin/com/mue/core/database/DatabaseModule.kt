@@ -141,11 +141,44 @@ object DatabaseModule {
         }
     }
 
+    private val MIGRATION_16_17 = object : Migration(16, 17) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS quick_picks_cache (
+                    trackId TEXT NOT NULL PRIMARY KEY,
+                    trackJson TEXT NOT NULL,
+                    lastTappedAt INTEGER NOT NULL,
+                    source TEXT NOT NULL
+                )
+                """.trimIndent()
+            )
+        }
+    }
+
+    private val MIGRATION_17_18 = object : Migration(17, 18) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS home_cache (
+                    sectionId TEXT NOT NULL PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    type TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    tracksJson TEXT NOT NULL,
+                    fetchedAt INTEGER NOT NULL,
+                    expiresAt INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+        }
+    }
+
     @Provides
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): MuEDatabase =
         Room.databaseBuilder(context, MuEDatabase::class.java, "mue.db")
-            .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
+            .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18)
             .build()
 
     @Provides
@@ -180,4 +213,10 @@ object DatabaseModule {
 
     @Provides
     fun provideSearchHistoryDao(db: MuEDatabase): SearchHistoryDao = db.searchHistoryDao()
+
+    @Provides
+    fun provideQuickPicksDao(db: MuEDatabase): QuickPicksDao = db.quickPicksDao()
+
+    @Provides
+    fun provideHomeCacheDao(db: MuEDatabase): HomeCacheDao = db.homeCacheDao()
 }

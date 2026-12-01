@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.request.allowHardware
 import coil3.request.crossfade
 import com.mue.core.design.DarkGrey
 import com.mue.core.design.MutedGrey
@@ -49,14 +50,18 @@ fun TopResultCard(
     onAddTrack: (Track) -> Unit,
     modifier: Modifier = Modifier,
     onArtistClick: (String) -> Unit = {},
-    onAlbumClick: (String) -> Unit = {}
+    onAlbumClick: (String) -> Unit = {},
+    intent: SearchIntent = SearchIntent.GENERIC,
+    intentLabel: String? = null
 ) {
+    val resolvedLabel = intentLabel ?: SearchIntent.topResultKind(intent)
     when (topResult) {
         is TopResult.TrackResult -> {
             TopResultTrackContent(
                 track = topResult.track,
                 onPlay = { onPlayTrack(topResult.track) },
                 onAdd = { onAddTrack(topResult.track) },
+                badgeLabel = resolvedLabel,
                 modifier = modifier
             )
         }
@@ -71,6 +76,7 @@ fun TopResultCard(
                     val route = "artist/${a.id}?name=$name&subs=$subs&art=$art"
                     onArtistClick(route)
                 },
+                badgeLabel = resolvedLabel,
                 modifier = modifier
             )
         }
@@ -80,6 +86,7 @@ fun TopResultCard(
                 album = album,
                 onClick = { onAlbumClick(album.id ?: "") },
                 onPlay = { onPlayTrack(album.toTrack()) },
+                badgeLabel = resolvedLabel,
                 modifier = modifier
             )
         }
@@ -109,7 +116,8 @@ private fun TopResultTrackContent(
     track: Track,
     onPlay: () -> Unit,
     onAdd: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    badgeLabel: String? = "Song"
 ) {
     val cornerShape = RoundedCornerShape(10.dp)
 
@@ -117,7 +125,7 @@ private fun TopResultTrackContent(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(DarkGrey.copy(alpha = 0.5f))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
             .applePressEffect()
             .clickable(onClick = onPlay)
             .padding(14.dp)
@@ -130,21 +138,23 @@ private fun TopResultTrackContent(
             Text(
                 text = "Top result",
                 style = MaterialTheme.typography.labelLarge,
-                color = MutedGrey,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontWeight = FontWeight.SemiBold
             )
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(percent = 50))
-                    .background(PureWhite.copy(alpha = 0.12f))
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = "Song",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = PureWhite,
-                    fontWeight = FontWeight.Medium
-                )
+            if (badgeLabel != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = badgeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         }
 
@@ -158,13 +168,14 @@ private fun TopResultTrackContent(
                 modifier = Modifier
                     .size(72.dp)
                     .clip(cornerShape)
-                    .background(DarkGrey)
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))
             ) {
                 AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
                         .data(track.artworkUrl)
-                        .crossfade(true)
-                        .size(256)
+                        .size(180, 180)
+                        .crossfade(false)
+                        .allowHardware(true)
                         .build(),
                     contentDescription = track.title,
                     contentScale = ContentScale.Crop,
@@ -178,7 +189,7 @@ private fun TopResultTrackContent(
                 Text(
                     text = track.title,
                     style = MaterialTheme.typography.titleLarge,
-                    color = PureWhite,
+                    color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.Bold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
@@ -187,7 +198,7 @@ private fun TopResultTrackContent(
                 Text(
                     text = "${track.artist}${if (!track.album.isNullOrBlank()) " • ${track.album}" else ""}",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MutedGrey,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -204,7 +215,7 @@ private fun TopResultTrackContent(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(percent = 50))
-                    .background(PureWhite)
+                    .background(MaterialTheme.colorScheme.onSurface)
                     .applePressEffect()
                     .clickable(onClick = onPlay)
                     .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -213,14 +224,14 @@ private fun TopResultTrackContent(
                 Icon(
                     imageVector = Icons.Rounded.PlayArrow,
                     contentDescription = "Play",
-                    tint = PureBlack,
+                    tint = MaterialTheme.colorScheme.surface,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = "Play",
                     style = MaterialTheme.typography.labelLarge,
-                    color = PureBlack,
+                    color = MaterialTheme.colorScheme.surface,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -229,7 +240,7 @@ private fun TopResultTrackContent(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(percent = 50))
-                    .background(DarkGrey)
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))
                     .applePressEffect()
                     .clickable(onClick = onAdd)
                     .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -238,14 +249,14 @@ private fun TopResultTrackContent(
                 Icon(
                     imageVector = Icons.Rounded.Add,
                     contentDescription = "Add",
-                    tint = PureWhite,
+                    tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = "Add",
                     style = MaterialTheme.typography.labelLarge,
-                    color = PureWhite,
+                    color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -257,13 +268,14 @@ private fun TopResultTrackContent(
 private fun TopResultArtistContent(
     artist: com.mue.core.network.YtmArtistSearchItemDto,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    badgeLabel: String? = "Artist"
 ) {
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(DarkGrey.copy(alpha = 0.5f))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
             .applePressEffect()
             .clickable(onClick = onClick)
             .padding(14.dp)
@@ -276,21 +288,23 @@ private fun TopResultArtistContent(
             Text(
                 text = "Top result",
                 style = MaterialTheme.typography.labelLarge,
-                color = MutedGrey,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontWeight = FontWeight.SemiBold
             )
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(percent = 50))
-                    .background(PureWhite.copy(alpha = 0.12f))
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = "Artist",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = PureWhite,
-                    fontWeight = FontWeight.Medium
-                )
+            if (badgeLabel != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = badgeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         }
 
@@ -304,15 +318,16 @@ private fun TopResultArtistContent(
                 modifier = Modifier
                     .size(72.dp)
                     .clip(CircleShape)
-                    .background(DarkGrey),
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
                 contentAlignment = Alignment.Center
             ) {
                 if (!artist.artworkUrl.isNullOrBlank()) {
                     AsyncImage(
                         model = ImageRequest.Builder(LocalContext.current)
                             .data(artist.artworkUrl)
-                            .crossfade(true)
-                            .size(256)
+                            .size(180, 180)
+                            .crossfade(false)
+                            .allowHardware(true)
                             .build(),
                         contentDescription = artist.name,
                         contentScale = ContentScale.Crop,
@@ -322,7 +337,7 @@ private fun TopResultArtistContent(
                     Icon(
                         imageVector = Icons.Rounded.Person,
                         contentDescription = artist.name,
-                        tint = PureWhite.copy(alpha = 0.6f),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(36.dp)
                     )
                 }
@@ -334,7 +349,7 @@ private fun TopResultArtistContent(
                 Text(
                     text = artist.name,
                     style = MaterialTheme.typography.titleLarge,
-                    color = PureWhite,
+                    color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.Bold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
@@ -343,7 +358,7 @@ private fun TopResultArtistContent(
                 Text(
                     text = artist.subscribers ?: "Artist",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MutedGrey,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -359,7 +374,7 @@ private fun TopResultArtistContent(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(percent = 50))
-                    .background(PureWhite)
+                    .background(MaterialTheme.colorScheme.onSurface)
                     .applePressEffect()
                     .clickable(onClick = onClick)
                     .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -368,14 +383,14 @@ private fun TopResultArtistContent(
                 Icon(
                     imageVector = Icons.Rounded.Radio,
                     contentDescription = "View Artist",
-                    tint = PureBlack,
+                    tint = MaterialTheme.colorScheme.surface,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = "View Artist",
                     style = MaterialTheme.typography.labelLarge,
-                    color = PureBlack,
+                    color = MaterialTheme.colorScheme.surface,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -388,7 +403,8 @@ private fun TopResultAlbumContent(
     album: com.mue.core.providers.YtmAlbumDto,
     onClick: () -> Unit,
     onPlay: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    badgeLabel: String? = "Album"
 ) {
     val cornerShape = RoundedCornerShape(10.dp)
     val title = album.title ?: album.name ?: "Album"
@@ -398,7 +414,7 @@ private fun TopResultAlbumContent(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(DarkGrey.copy(alpha = 0.5f))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
             .applePressEffect()
             .clickable(onClick = onClick)
             .padding(14.dp)
@@ -411,21 +427,23 @@ private fun TopResultAlbumContent(
             Text(
                 text = "Top result",
                 style = MaterialTheme.typography.labelLarge,
-                color = MutedGrey,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontWeight = FontWeight.SemiBold
             )
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(percent = 50))
-                    .background(PureWhite.copy(alpha = 0.12f))
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = "Album",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = PureWhite,
-                    fontWeight = FontWeight.Medium
-                )
+            if (badgeLabel != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = badgeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         }
 
@@ -439,13 +457,14 @@ private fun TopResultAlbumContent(
                 modifier = Modifier
                     .size(72.dp)
                     .clip(cornerShape)
-                    .background(DarkGrey)
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))
             ) {
                 AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
                         .data(album.artworkUrl)
-                        .crossfade(true)
-                        .size(256)
+                        .size(180, 180)
+                        .crossfade(false)
+                        .allowHardware(true)
                         .build(),
                     contentDescription = title,
                     contentScale = ContentScale.Crop,
@@ -459,7 +478,7 @@ private fun TopResultAlbumContent(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleLarge,
-                    color = PureWhite,
+                    color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.Bold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
@@ -468,7 +487,7 @@ private fun TopResultAlbumContent(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MutedGrey,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -484,7 +503,7 @@ private fun TopResultAlbumContent(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(percent = 50))
-                    .background(PureWhite)
+                    .background(MaterialTheme.colorScheme.onSurface)
                     .applePressEffect()
                     .clickable(onClick = onPlay)
                     .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -493,14 +512,14 @@ private fun TopResultAlbumContent(
                 Icon(
                     imageVector = Icons.Rounded.PlayArrow,
                     contentDescription = "Play",
-                    tint = PureBlack,
+                    tint = MaterialTheme.colorScheme.surface,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = "Play",
                     style = MaterialTheme.typography.labelLarge,
-                    color = PureBlack,
+                    color = MaterialTheme.colorScheme.surface,
                     fontWeight = FontWeight.SemiBold
                 )
             }

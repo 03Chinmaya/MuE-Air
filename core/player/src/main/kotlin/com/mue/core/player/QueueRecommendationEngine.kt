@@ -7,7 +7,11 @@ import com.mue.core.model.Track
 import com.mue.core.providers.ContentQualityFilter
 import com.mue.core.providers.InnerTubeXProvider
 import com.mue.core.providers.ServerYouTubeProvider
-import com.mue.core.providers.TrackMatcher
+import com.mue.core.providers.TrackMatcher as JioSaavnTrackMatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -15,7 +19,7 @@ import javax.inject.Singleton
 class QueueRecommendationEngine @Inject constructor(
     private val innerTubeXProvider: InnerTubeXProvider,
     private val serverYouTubeProvider: ServerYouTubeProvider,
-    private val trackMatcher: TrackMatcher,
+    private val trackMatcher: JioSaavnTrackMatcher,
     private val songDao: SongDao
 ) {
     companion object {
@@ -36,25 +40,31 @@ class QueueRecommendationEngine @Inject constructor(
             val seedArtistKey = seedArtist.lowercase()
             val seedVideoId = seedTrack.youtubeVideoId ?: seedTrack.id
 
-            // 1. Fetch related candidates via RDAMVM<lastTrackId> radio, fallback to artist search
-            val radioResults = runCatching {
-                innerTubeXProvider.getRadioPlaylist(seedVideoId)
-            }.getOrDefault(emptyList())
+            val hasYoutubeSeed = !seedTrack.youtubeVideoId.isNullOrBlank() ||
+                (seedTrack.provider == ProviderId.YOUTUBE_MUSIC && seedTrack.id.length in 10..12)
+
+            // 1. Fetch related candidates via RDAMVM<videoId> radio when a YouTube ID exists; else artist search.
+            val radioResults = if (hasYoutubeSeed) {
+                runCatching {
+                    withTimeoutOrNull(650L) { innerTubeXProvider.getRadioPlaylist(seedVideoId) }
+                }.getOrNull().orEmpty()
+            } else {
+                emptyList()
+            }
 
             val searchResults = if (radioResults.isNotEmpty()) {
                 radioResults
             } else {
                 val query = if (seedArtist.isNotBlank() && seedArtist != "Unknown Artist") {
-                    seedArtist
+                    seedArtist.split(",").firstOrNull()?.trim().orEmpty().ifBlank { seedTrack.title }
                 } else {
                     seedTrack.title
                 }
-                try {
-                    val itx = innerTubeXProvider.search(query)
-                    if (itx.isNotEmpty()) itx else serverYouTubeProvider.search(query)
-                } catch (_: Exception) {
-                    serverYouTubeProvider.search(query)
-                }
+                withTimeoutOrNull(750L) {
+                    runCatching { serverYouTubeProvider.search(query, filter = "songs") }
+                        .getOrNull()?.takeIf { it.isNotEmpty() }
+                        ?: runCatching { innerTubeXProvider.search(query) }.getOrNull()
+                }.orEmpty()
             }
 
             if (searchResults.isEmpty()) return emptyList()
@@ -123,13 +133,20 @@ class QueueRecommendationEngine @Inject constructor(
                 if (cappedList.size >= TARGET_CANDIDATES) break
             }
 
-            // 4. Map candidates to JioSaavn CDN audio via TrackMatcher where possible
-            cappedList.map { track ->
-                if (track.provider == ProviderId.YOUTUBE_MUSIC) {
-                    runCatching { trackMatcher.match(track) }.getOrNull() ?: track
-                } else {
-                    track
-                }
+            // 4. Skip per-track JioSaavn cross-matching on hot path when tracks already come from JioSaavn,
+            // or parallelize within 500ms budget for YouTube candidates so total queue prefetch stays <=1.5s.
+            coroutineScope {
+                cappedList.map { track ->
+                    async {
+                        if (track.provider == ProviderId.YOUTUBE_MUSIC) {
+                            withTimeoutOrNull(500L) {
+                                runCatching { trackMatcher.match(track) }.getOrNull()
+                            } ?: track
+                        } else {
+                            track
+                        }
+                    }
+                }.awaitAll()
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error generating radio candidates for seed track: ${seedTrack.title}", e)

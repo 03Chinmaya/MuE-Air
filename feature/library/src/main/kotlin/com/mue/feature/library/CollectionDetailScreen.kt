@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import com.mue.core.design.BitChordTrackRow
 import com.mue.core.design.DarkGrey
 import com.mue.core.design.LayoutTokens
 import com.mue.core.design.MutedGrey
@@ -387,20 +388,22 @@ fun CollectionDetailScreen(
                     // Track rows
                     itemsIndexed(tracks, key = { index, item -> "${item.id}_$index" }) { index, track ->
                         val isCurrentTrack = isPlaying && currentPlayingId == track.id
-                        CollectionTrackRow(
-                            index = index + 1,
-                            track = track,
+                        BitChordTrackRow(
+                            title = track.title,
+                            artist = track.artist,
+                            artworkUrl = track.artworkUrl,
+                            index = index,
                             isPlaying = isCurrentTrack,
-                            onClick = {
+                            onPlay = {
                                 if (onTrackClick != null) {
                                     onTrackClick(track, tracks, collection.title)
                                 } else {
                                     viewModel.playTrack(track)
                                 }
                             },
-                            onMoreClick = {
-                                viewModel.addToQueue(track)
-                            }
+                            onPlayNext = { viewModel.playNextInUserQueue(track) },
+                            onAddToQueue = { viewModel.addToQueue(track) },
+                            modifier = Modifier.padding(horizontal = 12.dp)
                         )
                     }
                 }
@@ -444,110 +447,5 @@ private fun TopDetailNav(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-    }
-}
-
-@Composable
-private fun CollectionTrackRow(
-    index: Int,
-    track: Track,
-    isPlaying: Boolean,
-    onClick: () -> Unit,
-    onMoreClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .applePressEffect()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        // Track number or playing equalizer
-        Box(
-            modifier = Modifier.width(28.dp),
-            contentAlignment = Alignment.CenterStart
-        ) {
-            if (isPlaying) {
-                Icon(
-                    imageVector = Icons.Rounded.GraphicEq,
-                    contentDescription = "Playing",
-                    tint = SystemAccentBlue,
-                    modifier = Modifier.size(18.dp)
-                )
-            } else {
-                Text(
-                    text = "$index",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MutedGrey,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-        }
-
-        // Thumbnail (optional, small 38.dp)
-        if (!track.artworkUrl.isNullOrBlank()) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(DarkGrey)
-            ) {
-                AsyncImage(
-                    model = track.artworkUrl,
-                    contentDescription = track.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-        }
-
-        // Title and Artist
-        Column(
-            modifier = Modifier.weight(1f)
-        ) {
-            Text(
-                text = track.title,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = if (isPlaying) FontWeight.Bold else FontWeight.Medium,
-                color = if (isPlaying) SystemAccentBlue else PureWhite,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = track.artist,
-                style = MaterialTheme.typography.bodySmall,
-                color = MutedGrey,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        // Duration
-        val durationFormatted = formatDuration(track.durationMs)
-        if (durationFormatted.isNotBlank()) {
-            Text(
-                text = durationFormatted,
-                style = MaterialTheme.typography.bodySmall,
-                color = MutedGrey,
-                modifier = Modifier.padding(horizontal = 8.dp)
-            )
-        }
-
-        // 3-dot More button
-        IconButton(
-            onClick = onMoreClick,
-            modifier = Modifier.size(32.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.MoreHoriz,
-                contentDescription = "More",
-                tint = PureWhite.copy(alpha = 0.6f),
-                modifier = Modifier.size(18.dp)
-            )
-        }
     }
 }

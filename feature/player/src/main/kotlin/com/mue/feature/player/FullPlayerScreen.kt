@@ -24,6 +24,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -56,7 +57,7 @@ import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
@@ -71,6 +72,7 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -97,6 +99,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -110,6 +113,9 @@ import androidx.palette.graphics.Palette
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import coil3.request.crossfade
+import coil3.size.Size
 import coil3.request.SuccessResult
 import coil3.toBitmap
 import com.mue.core.database.PlaylistEntity
@@ -118,13 +124,19 @@ import com.mue.core.design.AccentBlue
 import com.mue.core.design.DarkGrey
 import com.mue.core.design.LocalHazeState
 import com.mue.core.design.LocalHighPerformanceMode
+import com.mue.core.design.LocalImmersiveBackgroundMode
 import com.mue.core.design.MutedGrey
 import com.mue.core.design.PureBlack
 import com.mue.core.design.PureWhite
 import com.mue.core.design.SurfaceElevated
 import com.mue.core.design.ThinSlider
+import com.mue.core.design.TrackImmersiveBackground
+import com.mue.core.design.chromeBorderColor
+import com.mue.core.design.chromeSurfaceColor
 import com.mue.core.design.liquidGlass
 import com.mue.core.design.sharedArtworkElement
+import com.mue.core.design.specularPress
+import com.mue.core.design.trackGradientScrim
 import com.mue.core.lyrics.LyricsRepository
 import com.mue.core.lyrics.model.TrackLyrics
 import com.mue.core.model.ProviderId
@@ -151,9 +163,14 @@ fun FullPlayerScreen(
     artworkUrl: String?,
     animatedArtworkUrl: String? = null,
     isPlaying: Boolean,
+    isBuffering: Boolean = false,
     positionMs: Long = 0L,
     durationMs: Long = 0L,
     queue: List<Track> = emptyList(),
+    tieredQueue: com.mue.core.model.TieredQueue = com.mue.core.model.TieredQueue(),
+    onJumpToTierItem: ((com.mue.core.model.TieredQueue.Tier, Int) -> Unit)? = null,
+    onRemoveUserQueueItem: ((Int) -> Track?)? = null,
+    onRestoreUserQueueItem: ((Track, Int) -> Unit)? = null,
     lyricsRepository: LyricsRepository? = null,
     currentLyricLine: String? = null,
     onSeekTo: (Long) -> Unit = {},
@@ -183,6 +200,10 @@ fun FullPlayerScreen(
     onSetSleepTimer: ((Int?) -> Unit)? = null,
     onSetPlaybackSpeed: ((Float) -> Unit)? = null,
     onSelectAudioDevice: ((AudioDeviceInfo?) -> Unit)? = null,
+    playbackError: String? = null,
+    onClearPlaybackError: () -> Unit = {},
+    onRetryPlayback: () -> Unit = {},
+    isQueuePrefetching: Boolean = false,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -204,6 +225,7 @@ fun FullPlayerScreen(
                 val imageLoader = SingletonImageLoader.get(context)
                 val request = ImageRequest.Builder(context)
                     .data(artworkUrl)
+                    .allowHardware(false)
                     .build()
                 val result = imageLoader.execute(request)
                 if (result is SuccessResult) {
@@ -240,6 +262,10 @@ fun FullPlayerScreen(
         animationSpec = tween(600),
         label = "DarkVibrantColor"
     )
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val chromeSurface = chromeSurfaceColor(isLight)
+    val chromeBorder = chromeBorderColor(isLight)
+    val immersiveBackgroundMode = LocalImmersiveBackgroundMode.current
 
     var showQueueSheet by remember { mutableStateOf(false) }
     var showLyricsSheet by remember { mutableStateOf(false) }
@@ -247,6 +273,21 @@ fun FullPlayerScreen(
     var showAudioOutputSheet by remember { mutableStateOf(false) }
     var showPlaylistPicker by remember { mutableStateOf(false) }
     var offsetY by remember { mutableFloatStateOf(0f) }
+    val snackbarHostState = remember { androidx.compose.material3.SnackbarHostState() }
+
+    LaunchedEffect(playbackError) {
+        if (!playbackError.isNullOrBlank()) {
+            val result = snackbarHostState.showSnackbar(
+                message = playbackError,
+                actionLabel = "Retry",
+                duration = androidx.compose.material3.SnackbarDuration.Long
+            )
+            if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
+                onRetryPlayback()
+            }
+            onClearPlaybackError()
+        }
+    }
 
     val animatedOffsetY by animateFloatAsState(
         targetValue = offsetY,
@@ -325,78 +366,13 @@ fun FullPlayerScreen(
             )
             .background(PureBlack)
     ) {
-        // Ambient Mesh Gradient Background
-        Box(modifier = Modifier.fillMaxSize()) {
-            if (!activeArtwork.isNullOrEmpty()) {
-                AsyncImage(
-                    model = activeArtwork,
-                    contentDescription = null,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .blur(radius = 70.dp),
-                    contentScale = ContentScale.Crop
-                )
-            } else {
-                Image(
-                    painter = painterResource(id = BrandDrawables.watermark),
-                    contentDescription = null,
-                    modifier = Modifier
-                        .size(220.dp)
-                        .align(Alignment.Center)
-                        .alpha(0.08f),
-                    contentScale = ContentScale.Fit
-                )
-            }
-
-            // Ambient gradient orbs
-            Box(
-                modifier = Modifier
-                    .size(360.dp)
-                    .offset(x = (-60).dp, y = (orb1Offset + 80).dp)
-                    .blur(80.dp)
-                    .background(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                animatedVibrant.copy(alpha = 0.55f),
-                                Color.Transparent
-                            )
-                        ),
-                        shape = CircleShape
-                    )
-            )
-
-            Box(
-                modifier = Modifier
-                    .size(380.dp)
-                    .align(Alignment.BottomEnd)
-                    .offset(x = 80.dp, y = (orb2Offset - 100).dp)
-                    .blur(90.dp)
-                    .background(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                animatedDominant.copy(alpha = 0.50f),
-                                Color.Transparent
-                            )
-                        ),
-                        shape = CircleShape
-                    )
-            )
-
-            // Dark gradient scrim
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = 0.45f),
-                                animatedDarkVibrant.copy(alpha = 0.65f),
-                                Color.Black.copy(alpha = 0.85f)
-                            )
-                        )
-                    )
-            )
-        }
+        TrackImmersiveBackground(
+            mode = immersiveBackgroundMode,
+            dominantColor = animatedDominant,
+            artworkUrl = activeArtwork,
+            isLight = isLight,
+            modifier = Modifier.fillMaxSize()
+        )
 
         // Main Player Column Layout
         Column(
@@ -414,7 +390,7 @@ fun FullPlayerScreen(
                     .width(36.dp)
                     .height(4.dp)
                     .clip(RoundedCornerShape(2.dp))
-                    .background(Color.White.copy(alpha = 0.35f))
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
                     .clickable { onDismiss() }
             )
             Spacer(modifier = Modifier.height(6.dp))
@@ -426,7 +402,7 @@ fun FullPlayerScreen(
             Text(
                 text = headerText,
                 style = MaterialTheme.typography.bodySmall,
-                color = PureWhite.copy(alpha = 0.7f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Normal
             )
@@ -481,12 +457,17 @@ fun FullPlayerScreen(
             ) {
                 if (!activeArtwork.isNullOrEmpty()) {
                     AsyncImage(
-                        model = activeArtwork,
+                        model = ImageRequest.Builder(LocalContext.current)
+                            .data(activeArtwork)
+                            .size(Size.ORIGINAL)
+                            .crossfade(true)
+                            .build(),
                         contentDescription = title,
                         modifier = Modifier
                             .fillMaxSize()
                             .clip(RoundedCornerShape(16.dp)),
-                        contentScale = ContentScale.Crop
+                        contentScale = ContentScale.Crop,
+                        error = painterResource(BrandDrawables.watermark)
                     )
                 } else {
                     Image(
@@ -528,7 +509,7 @@ fun FullPlayerScreen(
                         text = title,
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
-                        color = PureWhite,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -560,12 +541,12 @@ fun FullPlayerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Like / Heart button
+                    // Like / Heart button (bare icon, no circle/border)
                     Box(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF2C2C2E))
+                            .specularPress(shape = CircleShape, enabled = true, intensity = 0.8f)
                             .clickable {
                                 activeTrack?.let { onToggleLike?.invoke(it) }
                             },
@@ -574,25 +555,25 @@ fun FullPlayerScreen(
                         Icon(
                             imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                             contentDescription = if (isLiked) "Unlike" else "Like",
-                            tint = if (isLiked) Color(0xFFFA2D48) else PureWhite.copy(alpha = 0.7f),
-                            modifier = Modifier.size(20.dp)
+                            tint = if (isLiked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
 
-                    // 3-dot circular button
+                    // 3-dot vertical button (bare icon, no circle/border)
                     Box(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF2C2C2E))
+                            .specularPress(shape = CircleShape, enabled = true, intensity = 0.8f)
                             .clickable { showMoreMenu = true },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Default.MoreHoriz,
+                            imageVector = Icons.Default.MoreVert,
                             contentDescription = "More",
-                            tint = PureWhite,
-                            modifier = Modifier.size(20.dp)
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }
@@ -620,7 +601,7 @@ fun FullPlayerScreen(
                     Icon(
                         imageVector = Icons.Default.Shuffle,
                         contentDescription = "Shuffle",
-                        tint = if (isShuffleEnabled) AccentBlue else PureWhite.copy(alpha = 0.85f),
+                        tint = if (isShuffleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -631,24 +612,34 @@ fun FullPlayerScreen(
                     Icon(
                         imageVector = Icons.Default.SkipPrevious,
                         contentDescription = "Previous",
-                        tint = PureWhite,
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(42.dp)
                     )
                 }
-                // Play / Pause (largest)
+                // Play / Pause (bare icon matching Previous / Up Next — no circle or border)
                 Box(
                     modifier = Modifier
                         .size(68.dp)
                         .clip(CircleShape)
+                        .specularPress(shape = CircleShape, enabled = true, intensity = 0.9f)
                         .clickable { onPlayPause() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause" else "Play",
-                        tint = PureWhite,
-                        modifier = Modifier.size(56.dp)
-                    )
+                    val iconTint = MaterialTheme.colorScheme.onSurface
+                    if (isBuffering) {
+                        CircularProgressIndicator(
+                            color = iconTint,
+                            strokeWidth = 3.dp,
+                            modifier = Modifier.size(36.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            tint = iconTint,
+                            modifier = Modifier.size(56.dp)
+                        )
+                    }
                 }
                 IconButton(
                     onClick = onNext,
@@ -657,7 +648,7 @@ fun FullPlayerScreen(
                     Icon(
                         imageVector = Icons.Default.SkipNext,
                         contentDescription = "Next",
-                        tint = PureWhite,
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(42.dp)
                     )
                 }
@@ -669,7 +660,7 @@ fun FullPlayerScreen(
                             PlaybackRepeatMode.ALL -> "Repeat All"
                             PlaybackRepeatMode.ONE -> "Repeat One"
                         },
-                        tint = if (repeatMode != PlaybackRepeatMode.OFF) AccentBlue else PureWhite.copy(alpha = 0.4f),
+                        tint = if (repeatMode != PlaybackRepeatMode.OFF) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -693,7 +684,7 @@ fun FullPlayerScreen(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.Subject,
                         contentDescription = "Lyrics",
-                        tint = PureWhite.copy(alpha = 0.75f),
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(26.dp)
                     )
                 }
@@ -721,7 +712,7 @@ fun FullPlayerScreen(
                         Icon(
                             imageVector = Icons.Default.GraphicEq,
                             contentDescription = "Audio Output",
-                            tint = PureWhite.copy(alpha = 0.85f),
+                            tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -729,7 +720,7 @@ fun FullPlayerScreen(
                         modifier = Modifier
                             .width(1.dp)
                             .height(20.dp)
-                            .background(Color(0xFF38383A))
+                            .background(chromeBorder)
                     )
                     Box(
                         modifier = Modifier
@@ -740,7 +731,7 @@ fun FullPlayerScreen(
                         Icon(
                             painter = painterResource(id = com.mue.core.design.R.drawable.ic_listen_together),
                             contentDescription = "Listen Together",
-                            tint = PureWhite,
+                            tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -750,7 +741,7 @@ fun FullPlayerScreen(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                         contentDescription = "Queue",
-                        tint = PureWhite.copy(alpha = 0.75f),
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(26.dp)
                     )
                 }
@@ -760,7 +751,7 @@ fun FullPlayerScreen(
             Text(
                 text = audioRoute,
                 style = MaterialTheme.typography.bodySmall,
-                color = MutedGrey,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 11.sp,
                 modifier = Modifier.clickable {
                     showAudioOutputSheet = true
@@ -777,6 +768,9 @@ fun FullPlayerScreen(
                 artist = artist,
                 positionMs = positionMs,
                 lyricsRepository = lyricsRepository,
+                dominantColor = animatedDominant,
+                artworkUrl = activeArtwork,
+                backgroundMode = immersiveBackgroundMode,
                 onSeekTo = onSeekTo,
                 onDismiss = { showLyricsSheet = false }
             )
@@ -795,18 +789,24 @@ fun FullPlayerScreen(
             )
         ) {
             QueueSheet(
-                queue = queue,
+                tieredQueue = tieredQueue,
                 currentTrackId = trackId,
                 currentTrack = currentTrackObj,
                 isPlaying = isPlaying,
                 positionMs = positionMs,
                 durationMs = durationMs,
+                dominantColor = animatedDominant,
+                artworkUrl = activeArtwork,
+                backgroundMode = immersiveBackgroundMode,
                 currentLyricLine = currentLyricLine ?: trackLyrics?.lines?.firstOrNull { positionMs in it.lineStartMs..it.lineEndMs }?.text ?: "",
                 onSeekTo = onSeekTo,
                 onPlayPause = onPlayPause,
                 onPrevious = onPrevious,
                 onNext = onNext,
                 onTrackSelect = onTrackSelect,
+                onJumpToTierItem = onJumpToTierItem,
+                onRemoveUserQueueItem = onRemoveUserQueueItem,
+                onRestoreUserQueueItem = onRestoreUserQueueItem,
                 onRemoveFromQueue = onRemoveFromQueue,
                 onOpenLyrics = {
                     showQueueSheet = false
@@ -815,6 +815,7 @@ fun FullPlayerScreen(
                 onListenTogether = onListenTogether,
                 audioRoute = audioRoute,
                 onSelectAudioDevice = onSelectAudioDevice,
+                isQueuePrefetching = isQueuePrefetching,
                 onDismiss = { showQueueSheet = false }
             )
         }
@@ -837,17 +838,26 @@ fun FullPlayerScreen(
                 onDismissRequest = { showMoreMenu = false },
                 containerColor = Color.Transparent,
                 dragHandle = null,
-                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+                shape = RoundedCornerShape(12.dp)
             ) {
+                val menuShape = RoundedCornerShape(12.dp)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.88f), RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                        .liquidGlass(LocalHazeState.current, shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                        .padding(vertical = 16.dp, horizontal = 20.dp)
+                        .clip(menuShape)
                 ) {
+                    TrackImmersiveBackground(
+                        mode = immersiveBackgroundMode,
+                        dominantColor = animatedDominant,
+                        artworkUrl = activeArtwork,
+                        isLight = isLight,
+                        shape = menuShape,
+                        modifier = Modifier.matchParentSize()
+                    )
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 16.dp, horizontal = 20.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         // Small drag pill indicator
@@ -856,7 +866,7 @@ fun FullPlayerScreen(
                                 .align(Alignment.CenterHorizontally)
                                 .width(36.dp)
                                 .height(4.dp)
-                                .background(PureWhite.copy(alpha = 0.2f), CircleShape)
+                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f), CircleShape)
                         )
                         Spacer(modifier = Modifier.height(10.dp))
 
@@ -866,14 +876,14 @@ fun FullPlayerScreen(
                                 text = title,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = PureWhite,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = artist,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MutedGrey,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1090,6 +1100,14 @@ fun FullPlayerScreen(
                 onDismiss = { showPlaylistPicker = false }
             )
         }
+
+        androidx.compose.material3.SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        )
     }
 }
 
@@ -1111,13 +1129,13 @@ private fun PlayerMenuItem(
         Icon(
             imageVector = icon,
             contentDescription = title,
-            tint = PureWhite,
+            tint = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.size(24.dp)
         )
         Text(
             text = title,
             style = MaterialTheme.typography.bodyLarge,
-            color = PureWhite,
+            color = MaterialTheme.colorScheme.onSurface,
             fontWeight = FontWeight.Medium
         )
     }
@@ -1138,6 +1156,8 @@ private fun PlayerProgressSection(
                 onSeekTo(target)
             },
             onValueChangeFinished = {},
+            activeColor = MaterialTheme.colorScheme.onSurface,
+            inactiveColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f),
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(modifier = Modifier.height(6.dp))
@@ -1148,14 +1168,14 @@ private fun PlayerProgressSection(
             Text(
                 text = formatTime(positionMs),
                 style = MaterialTheme.typography.bodySmall,
-                color = MutedGrey,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 12.sp
             )
             val remainingMs = (durationMs - positionMs).coerceAtLeast(0L)
             Text(
                 text = "-${formatTime(remainingMs)}",
                 style = MaterialTheme.typography.bodySmall,
-                color = MutedGrey,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 12.sp
             )
         }
@@ -1195,7 +1215,7 @@ private fun LyricsPreviewRow(
             Text(
                 text = displayLyric,
                 style = MaterialTheme.typography.bodyMedium,
-                color = PureWhite.copy(alpha = 0.9f),
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1203,7 +1223,7 @@ private fun LyricsPreviewRow(
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = "Open Lyrics",
-                tint = PureWhite.copy(alpha = 0.5f),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(16.dp)
             )
         }

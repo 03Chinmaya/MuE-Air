@@ -29,9 +29,11 @@ class SettingsDataStore @Inject constructor(@ApplicationContext private val cont
         context.dataStore.edit(transform)
     }
 
-    val highPerformanceFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
-        prefs[HIGH_PERFORMANCE] ?: true
+    val reduceDynamicBlurFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[REDUCE_DYNAMIC_BLUR] ?: (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S)
     }
+
+    val highPerformanceFlow: Flow<Boolean> = reduceDynamicBlurFlow
 
     val losslessAudioFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[LOSSLESS_AUDIO] ?: false
@@ -69,12 +71,38 @@ class SettingsDataStore @Inject constructor(@ApplicationContext private val cont
         prefs[REDUCE_ANIMATION] ?: false
     }
 
-    val reduceDynamicBlurFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
-        prefs[REDUCE_DYNAMIC_BLUR] ?: false
-    }
+    // reduceDynamicBlurFlow is the canonical source for highPerformanceFlow (Phase 10.11.4)
 
     val liquidGlassFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[LIQUID_GLASS] ?: false
+    }
+
+    val frostedGlassEnabledFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[FROSTED_GLASS_ENABLED] ?: true
+    }
+
+    suspend fun setFrostedGlassEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[FROSTED_GLASS_ENABLED] = enabled }
+    }
+
+    val liquidNavEnabledFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[LIQUID_NAV_ENABLED] ?: false
+    }
+
+    suspend fun setLiquidNavEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[LIQUID_NAV_ENABLED] = enabled }
+    }
+
+    val immersiveBackgroundModeFlow: Flow<String> = context.dataStore.data.map { prefs ->
+        when (prefs[IMMERSIVE_BACKGROUND]) {
+            "artwork_blur" -> "artwork_blur"
+            else -> "gradient"
+        }
+    }
+
+    suspend fun setImmersiveBackground(mode: String) {
+        val normalized = if (mode == "artwork_blur") "artwork_blur" else "gradient"
+        context.dataStore.edit { prefs -> prefs[IMMERSIVE_BACKGROUND] = normalized }
     }
 
     val allowGuestsControlFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
@@ -193,6 +221,56 @@ class SettingsDataStore @Inject constructor(@ApplicationContext private val cont
 
     val settingsSyncEnabledFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[SETTINGS_SYNC_ENABLED] ?: true
+    }
+
+    val searchAutoCorrectFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[SEARCH_AUTO_CORRECT] ?: true
+    }
+
+    suspend fun setSearchAutoCorrect(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[SEARCH_AUTO_CORRECT] = enabled
+        }
+    }
+
+    val searchBlockLowRelevanceFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[SEARCH_BLOCK_LOW_RELEVANCE] ?: true
+    }
+
+    suspend fun setSearchBlockLowRelevance(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[SEARCH_BLOCK_LOW_RELEVANCE] = enabled
+        }
+    }
+
+    val searchLanguageFilterFlow: Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[SEARCH_LANGUAGE_FILTER] ?: ""
+    }
+
+    suspend fun setSearchLanguageFilter(value: String) {
+        context.dataStore.edit { prefs ->
+            prefs[SEARCH_LANGUAGE_FILTER] = value
+        }
+    }
+
+    val searchMoodGenreFilterFlow: Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[SEARCH_MOOD_GENRE_FILTER] ?: ""
+    }
+
+    suspend fun setSearchMoodGenreFilter(value: String) {
+        context.dataStore.edit { prefs ->
+            prefs[SEARCH_MOOD_GENRE_FILTER] = value
+        }
+    }
+
+    val searchShowVideosFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[SEARCH_SHOW_VIDEOS] ?: false
+    }
+
+    suspend fun setSearchShowVideos(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[SEARCH_SHOW_VIDEOS] = enabled
+        }
     }
 
     suspend fun setSettingsSyncEnabled(enabled: Boolean) {
@@ -488,6 +566,16 @@ class SettingsDataStore @Inject constructor(@ApplicationContext private val cont
         prefs[LAST_HOME_REFRESH_TIME]
     }
 
+    val homeDailyRefreshHourFlow: Flow<Int> = context.dataStore.data.map { prefs ->
+        (prefs[HOME_DAILY_REFRESH_HOUR] ?: 4).coerceIn(0, 23)
+    }
+
+    suspend fun setHomeDailyRefreshHour(hour: Int) {
+        context.dataStore.edit { prefs ->
+            prefs[HOME_DAILY_REFRESH_HOUR] = hour.coerceIn(0, 23)
+        }
+    }
+
     suspend fun setFirstInstallTime(time: Long) {
         context.dataStore.edit { prefs ->
             prefs[FIRST_INSTALL_TIME] = time
@@ -548,13 +636,25 @@ class SettingsDataStore @Inject constructor(@ApplicationContext private val cont
     val lastPlayedTrackJsonFlow: Flow<String?> = context.dataStore.data.map { prefs -> prefs[LAST_PLAYED_TRACK_JSON] }
     val lastQueueJsonFlow: Flow<String?> = context.dataStore.data.map { prefs -> prefs[LAST_QUEUE_JSON] }
     val lastPositionMsFlow: Flow<Long?> = context.dataStore.data.map { prefs -> prefs[LAST_POSITION_MS] }
+    val lastTieredQueueJson: Flow<String?> = context.dataStore.data.map { prefs -> prefs[KEY_TIERED_QUEUE] }
 
     suspend fun getLastPlaybackState(): Triple<String?, String?, Long?> {
         val prefs = context.dataStore.data.first()
         return Triple(prefs[LAST_PLAYED_TRACK_JSON], prefs[LAST_QUEUE_JSON], prefs[LAST_POSITION_MS])
     }
 
-    suspend fun savePlaybackState(trackJson: String?, queueJson: String?, positionMs: Long) {
+    suspend fun setLastTieredQueueJson(json: String?) {
+        context.dataStore.edit { prefs ->
+            if (json == null) prefs.remove(KEY_TIERED_QUEUE) else prefs[KEY_TIERED_QUEUE] = json
+        }
+    }
+
+    suspend fun savePlaybackState(
+        trackJson: String?,
+        queueJson: String?,
+        positionMs: Long,
+        tieredQueueJson: String? = null
+    ) {
         context.dataStore.edit { prefs ->
             if (trackJson != null) {
                 prefs[LAST_PLAYED_TRACK_JSON] = trackJson
@@ -565,6 +665,11 @@ class SettingsDataStore @Inject constructor(@ApplicationContext private val cont
                 prefs[LAST_QUEUE_JSON] = queueJson
             } else {
                 prefs.remove(LAST_QUEUE_JSON)
+            }
+            if (tieredQueueJson != null) {
+                prefs[KEY_TIERED_QUEUE] = tieredQueueJson
+            } else {
+                prefs.remove(KEY_TIERED_QUEUE)
             }
             prefs[LAST_POSITION_MS] = positionMs
         }
@@ -692,6 +797,9 @@ class SettingsDataStore @Inject constructor(@ApplicationContext private val cont
         val REDUCE_ANIMATION = booleanPreferencesKey("reduce_animation")
         val REDUCE_DYNAMIC_BLUR = booleanPreferencesKey("reduce_dynamic_blur")
         val LIQUID_GLASS = booleanPreferencesKey("liquid_glass")
+        val FROSTED_GLASS_ENABLED = booleanPreferencesKey("frosted_glass_enabled")
+        val LIQUID_NAV_ENABLED = booleanPreferencesKey("liquid_nav_enabled")
+        val IMMERSIVE_BACKGROUND = stringPreferencesKey("immersive_background_mode")
         val ALLOW_GUESTS_CONTROL = booleanPreferencesKey("allow_guests_control")
         val LISTEN_SYNC_QUALITY_HIGH = booleanPreferencesKey("listen_sync_quality_high")
         val DISAPPEARING_TTL_MS = longPreferencesKey("disappearing_ttl_ms")
@@ -701,6 +809,11 @@ class SettingsDataStore @Inject constructor(@ApplicationContext private val cont
         val CACHE_LIMIT_MB = intPreferencesKey("cache_limit_mb")
         val SYNCED_LYRICS = booleanPreferencesKey("synced_lyrics")
         val SETTINGS_SYNC_ENABLED = booleanPreferencesKey("settings_sync_enabled")
+        val SEARCH_AUTO_CORRECT = booleanPreferencesKey("search_auto_correct")
+        val SEARCH_BLOCK_LOW_RELEVANCE = booleanPreferencesKey("search_block_low_relevance")
+        val SEARCH_LANGUAGE_FILTER = stringPreferencesKey("search_language_filter")
+        val SEARCH_MOOD_GENRE_FILTER = stringPreferencesKey("search_mood_genre_filter")
+        val SEARCH_SHOW_VIDEOS = booleanPreferencesKey("search_show_videos")
         val ENTER_TO_SEND = booleanPreferencesKey("chat_enter_to_send")
         val CHAT_FONT_SIZE = stringPreferencesKey("chat_font_size")
         val CHAT_BIOMETRIC_LOCK = booleanPreferencesKey("chat_biometric_lock")
@@ -720,8 +833,10 @@ class SettingsDataStore @Inject constructor(@ApplicationContext private val cont
         val LIBRARY_VIEW_MODE = stringPreferencesKey("library_view_mode")
         val FIRST_INSTALL_TIME = longPreferencesKey("first_install_time")
         val LAST_HOME_REFRESH_TIME = longPreferencesKey("last_home_refresh_time")
+        val HOME_DAILY_REFRESH_HOUR = intPreferencesKey("home_daily_refresh_hour")
         val LAST_PLAYED_TRACK_JSON = stringPreferencesKey("last_played_track_json")
         val LAST_QUEUE_JSON = stringPreferencesKey("last_queue_json")
         val LAST_POSITION_MS = longPreferencesKey("last_position_ms")
+        private val KEY_TIERED_QUEUE = stringPreferencesKey("last_tiered_queue_json")
     }
 }

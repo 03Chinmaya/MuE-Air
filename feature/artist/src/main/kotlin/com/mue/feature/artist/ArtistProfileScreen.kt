@@ -505,67 +505,6 @@ fun ArtistProfileScreen(
                         }
                     }
 
-                    // Videos Section
-                    if (videos.isNotEmpty()) {
-                        item(key = "videos_header") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Videos",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = PureWhite
-                                )
-                                Row(
-                                    modifier = Modifier
-                                        .applePressEffect()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable { onNavigateToAllVideos() }
-                                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "See All",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MutedGrey,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                        contentDescription = "See All Videos",
-                                        tint = MutedGrey,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        item(key = "videos_carousel") {
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 20.dp),
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                items(videos.take(10), key = { "vid_${it.videoId ?: it.id}" }) { video ->
-                                    VideoCarouselCard(
-                                        title = video.title ?: video.name ?: "Video",
-                                        channelName = video.channelName ?: video.artist ?: artist.name,
-                                        thumbnailUrl = video.thumbnail ?: video.artworkUrl,
-                                        durationMs = video.durationMs ?: (video.duration?.let { it * 1000 } ?: 0L),
-                                        onClick = { viewModel.playTrack(video.toTrack()) },
-                                        width = 160.dp
-                                    )
-                                }
-                            }
-                        }
-                    }
-
                     // Discography / Albums Section
                     if (artist.albums.isNotEmpty()) {
                         item(key = "albums_header") {

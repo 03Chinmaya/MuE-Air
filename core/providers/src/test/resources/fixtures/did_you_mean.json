@@ -1,0 +1,19 @@
+{
+  "didYouMeanRenderer": {
+    "correctedQuery": {
+      "runs": [
+        { "text": "kesariya" }
+      ]
+    },
+    "originalQuery": {
+      "runs": [
+        { "text": "kesarryia" }
+      ]
+    },
+    "correctedQueryEndpoint": {
+      "searchEndpoint": {
+        "query": "kesariya"
+      }
+    }
+  }
+}

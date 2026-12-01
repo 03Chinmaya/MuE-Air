@@ -69,6 +69,7 @@ import com.mue.feature.settings.NotificationsSettingsScreen
 import com.mue.feature.settings.PlaybackSettingsScreen
 import com.mue.feature.settings.PrivacySettingsScreen
 import com.mue.feature.settings.ProfileScreen
+import com.mue.feature.settings.SearchSettingsScreen
 import com.mue.feature.settings.StorageSettingsScreen
 
 @OptIn(ExperimentalSharedTransitionApi::class)
@@ -548,6 +549,11 @@ fun MuENavHost(
                                     StorageSettingsScreen(onBack = { navController.popBackStack() })
                                 }
                             }
+                            composable("settings/search") {
+                                CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides this@composable) {
+                                    SearchSettingsScreen(onBack = { navController.popBackStack() })
+                                }
+                            }
                             composable("settings/privacy") {
                                 CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides this@composable) {
                                     PrivacySettingsScreen(onBack = { navController.popBackStack() })
@@ -607,6 +613,7 @@ fun MuENavHost(
                         val isBuffering by viewModel.isBuffering.collectAsState()
                         val playbackError by viewModel.playbackError.collectAsState()
                         val tieredQueue by viewModel.tieredQueue.collectAsState()
+                        val isQueuePrefetching by viewModel.queuePrefetching.collectAsState()
                         val userPlaylists by viewModel.userPlaylists.collectAsState()
                         val isLiked by viewModel.isLiked.collectAsState()
                         playbackState.currentTrack?.let { track ->
@@ -636,6 +643,7 @@ fun MuENavHost(
                                 isShuffleEnabled = playbackState.isShuffleEnabled,
                                 isRepeatEnabled = playbackState.isRepeatEnabled,
                                 repeatMode = playbackState.repeatMode,
+                                isQueuePrefetching = isQueuePrefetching,
                                 onTrackSelect = { viewModel.playTrack(it) },
                                 onRemoveFromQueue = { viewModel.removeFromQueue(it.id) },
                                 onListenTogether = {

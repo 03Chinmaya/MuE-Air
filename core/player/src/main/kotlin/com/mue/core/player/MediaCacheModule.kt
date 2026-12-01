@@ -23,10 +23,12 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.firstOrNull
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import javax.inject.Singleton
 
@@ -45,17 +47,12 @@ object MediaCacheModule {
         return StandaloneDatabaseProvider(context)
     }
 
+    private val cacheScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     @Provides
     @Singleton
-    fun provideDynamicLruCacheEvictor(
-        settingsDataStore: SettingsDataStore
-    ): DynamicLruCacheEvictor {
-        val limitMb = runCatching {
-            runBlocking { settingsDataStore.cacheLimitMbFlow.firstOrNull() }
-        }.getOrNull() ?: 512
-        return DynamicLruCacheEvictor().apply {
-            setInitialMaxBytes(limitMb * 1024L * 1024L)
-        }
+    fun provideDynamicLruCacheEvictor(): DynamicLruCacheEvictor {
+        return DynamicLruCacheEvictor()
     }
 
     @Provides
@@ -63,10 +60,17 @@ object MediaCacheModule {
     fun provideSimpleCache(
         @ApplicationContext context: Context,
         databaseProvider: DatabaseProvider,
-        evictor: DynamicLruCacheEvictor
+        evictor: DynamicLruCacheEvictor,
+        settingsDataStore: SettingsDataStore
     ): SimpleCache {
         val cacheDir = File(context.cacheDir, "media_cache").apply { mkdirs() }
-        return SimpleCache(cacheDir, evictor, databaseProvider)
+        val simpleCache = SimpleCache(cacheDir, evictor, databaseProvider)
+        cacheScope.launch {
+            settingsDataStore.cacheLimitMbFlow.collect { mb ->
+                evictor.updateMaxBytes(mb * 1024L * 1024L, simpleCache)
+            }
+        }
+        return simpleCache
     }
 
     @Provides
@@ -91,14 +95,29 @@ object MediaCacheModule {
         return CacheDataSource.Factory()
             .setCache(simpleCache)
             .setUpstreamDataSourceFactory(upstreamFactory)
-            .setCacheWriteDataSinkFactory(ConditionalCacheDataSinkFactory(simpleCache, songDao))
+            .setCacheWriteDataSinkFactory(ConditionalCacheDataSinkFactory(simpleCache, songDao, cacheScope))
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
     private class ConditionalCacheDataSinkFactory(
         private val cache: Cache,
-        private val songDao: SongDao
+        private val songDao: SongDao,
+        private val cacheScope: CoroutineScope
     ) : DataSink.Factory {
+        private val playCounts = ConcurrentHashMap<String, Int>()
+
+        init {
+            cacheScope.launch {
+                runCatching {
+                    songDao.getTop21MostPlayed().collect { songs ->
+                        for (song in songs) {
+                            playCounts[song.id] = song.playCount
+                        }
+                    }
+                }
+            }
+        }
+
         override fun createDataSink(): DataSink {
             return object : DataSink {
                 private val delegate = CacheDataSink(cache, CacheDataSink.DEFAULT_FRAGMENT_SIZE)
@@ -107,8 +126,12 @@ object MediaCacheModule {
                 override fun open(dataSpec: DataSpec) {
                     val key = dataSpec.key
                     val playCount = if (!key.isNullOrBlank()) {
-                        runBlocking(Dispatchers.IO) {
-                            runCatching { songDao.getPlayCount(key) }.getOrNull() ?: 0
+                        playCounts[key] ?: 0.also {
+                            cacheScope.launch {
+                                runCatching { songDao.getPlayCount(key) }.getOrNull()?.let { count ->
+                                    playCounts[key] = count
+                                }
+                            }
                         }
                     } else 0
                     shouldCache = playCount >= 2

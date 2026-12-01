@@ -26,6 +26,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import javax.inject.Inject
+import javax.inject.Named
 import javax.inject.Singleton
 
 /**
@@ -35,17 +36,53 @@ import javax.inject.Singleton
  */
 @Singleton
 class InnerTubeXProvider @Inject constructor(
-    private val httpClient: HttpClient
+    @Named("fast") private val httpClient: HttpClient
 ) : MusicProvider {
     override val providerId: ProviderId = ProviderId.YOUTUBE_MUSIC
 
     companion object {
-        private const val TAG = "InnerTubeXProvider"
+        private const val TAG = "InnerTubeX"
         private const val BASE_URL = "https://music.youtube.com/youtubei/v1"
         private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         private const val CLIENT_VERSION = "1.20240101.01.00"
         private const val API_KEY = "***REMOVED***"
+        private const val CACHE_TTL_MS = 5 * 60 * 1000L
     }
+
+    private data class CachedSearch(
+        val tracks: List<Track>,
+        val didYouMean: DidYouMean?,
+        val showingResultsFor: ShowingResultsFor?,
+        val topResult: CardShelfHeader?,
+        val chips: List<Chip>,
+        val at: Long
+    )
+
+    private val cache = object : LinkedHashMap<String, CachedSearch>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedSearch>?): Boolean {
+            return size > 64
+        }
+    }
+
+    internal var nowMsProvider: () -> Long = { System.currentTimeMillis() }
+    internal var postInnerTubeOverride: (suspend (String, String) -> JsonObject?)? = null
+
+    @Volatile
+    private var lastTopResult: CardShelfHeader? = null
+
+    @Volatile
+    private var lastDidYouMean: DidYouMean? = null
+
+    @Volatile
+    private var lastShowingResultsFor: ShowingResultsFor? = null
+
+    @Volatile
+    private var lastChips: List<Chip> = emptyList()
+
+    fun getLastTopResult(): CardShelfHeader? = lastTopResult
+    fun getLastDidYouMean(): DidYouMean? = lastDidYouMean
+    fun getLastShowingResultsFor(): ShowingResultsFor? = lastShowingResultsFor
+    fun getLastChips(): List<Chip> = lastChips
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -80,6 +117,7 @@ class InnerTubeXProvider @Inject constructor(
     }
 
     private suspend fun postInnerTube(endpoint: String, bodyJson: String): JsonObject? = withContext(Dispatchers.IO) {
+        postInnerTubeOverride?.let { return@withContext it(endpoint, bodyJson) }
         try {
             val response: HttpResponse = httpClient.post("$BASE_URL/$endpoint?key=$API_KEY&prettyPrint=false") {
                 contentType(ContentType.Application.Json)
@@ -101,13 +139,56 @@ class InnerTubeXProvider @Inject constructor(
                 Log.w(TAG, "InnerTube request to $endpoint failed with status ${response.status}")
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Exception during InnerTube request to $endpoint: ${e.message}")
+            runCatching { Log.w(TAG, "Exception during InnerTube request to $endpoint: ${e.message}") }
         }
         null
     }
 
-    override suspend fun search(query: String): List<Track> = withContext(Dispatchers.IO) {
-        val escapedQuery = query.replace("\"", "\\\"").replace("\n", " ").trim()
+    override suspend fun search(query: String): List<Track> =
+        searchInternal(query, filter = null, mutateVolatile = false)
+
+    suspend fun search(query: String, filter: String?): List<Track> =
+        searchInternal(query, filter, mutateVolatile = true)
+
+    suspend fun searchForSuggestions(query: String): List<Track> =
+        searchInternal(query, filter = null, mutateVolatile = false)
+
+    private suspend fun searchInternal(
+        query: String,
+        filter: String?,
+        mutateVolatile: Boolean
+    ): List<Track> = withContext(Dispatchers.IO) {
+        if (mutateVolatile) {
+            lastTopResult = null
+            lastDidYouMean = null
+            lastShowingResultsFor = null
+            lastChips = emptyList()
+        }
+
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) return@withContext emptyList()
+
+        val normFilter = filter?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "all"
+        val cacheKey = "${cleanQuery.lowercase()}|$normFilter|IN|en"
+        val now = nowMsProvider()
+        val cached = synchronized(cache) { cache[cacheKey] }
+        if (cached != null) {
+            if (now - cached.at <= CACHE_TTL_MS) {
+                if (mutateVolatile) {
+                    lastDidYouMean = cached.didYouMean
+                    lastShowingResultsFor = cached.showingResultsFor
+                    lastTopResult = cached.topResult
+                    lastChips = cached.chips
+                }
+                runCatching { Log.d(TAG, "search cache hit filter=$normFilter resultCount=${cached.tracks.size} dym=${cached.didYouMean?.correctedQuery}") }
+                return@withContext cached.tracks
+            }
+            synchronized(cache) { cache.remove(cacheKey) }
+        }
+
+        val escapedQuery = cleanQuery.replace("\"", "\\\"").replace("\n", " ")
+        val params = InnerTubeXParser.buildSearchParams(filter)
+        val paramsLine = if (params != null) ",\n                \"params\": \"$params\"" else ""
         val requestBody = """
             {
                 "context": {
@@ -118,45 +199,113 @@ class InnerTubeXProvider @Inject constructor(
                         "gl": "IN"
                     }
                 },
-                "query": "$escapedQuery"
+                "query": "$escapedQuery"$paramsLine
             }
         """.trimIndent()
 
         val root = postInnerTube("search", requestBody) ?: return@withContext emptyList()
         val tracks = mutableListOf<Track>()
+        var parsedTopResult: CardShelfHeader? = null
+        var parsedDidYouMean: DidYouMean? = null
+        var parsedShowingResultsFor: ShowingResultsFor? = null
+        var parsedChips: List<Chip> = emptyList()
 
         try {
-            extractTracksFromSearch(root, tracks)
+            val sectionList = root["contents"]?.jsonObject
+                ?.get("tabbedSearchResultsRenderer")?.jsonObject
+                ?.get("tabs")?.jsonArray?.firstOrNull()?.jsonObject
+                ?.get("tabRenderer")?.jsonObject
+                ?.get("content")?.jsonObject
+                ?.get("sectionListRenderer")?.jsonObject
+
+            if (sectionList != null) {
+                sectionList["header"]?.jsonObject?.let { headerObj ->
+                    if (headerObj.containsKey("chipCloudRenderer")) {
+                        parsedChips = InnerTubeXParser.parseChipCloud(headerObj)
+                    }
+                }
+                val tabbed = sectionList["contents"]?.jsonArray
+                if (tabbed != null) {
+                    for (section in tabbed) {
+                        val secObj = section.jsonObject
+                        secObj["itemSectionRenderer"]?.jsonObject?.get("contents")?.jsonArray?.forEach { itemEl ->
+                            val itemObj = itemEl.jsonObject
+                            if (itemObj.containsKey("didYouMeanRenderer") && parsedDidYouMean == null) {
+                                parsedDidYouMean = InnerTubeXParser.parseDidYouMean(itemObj)
+                            }
+                            if (itemObj.containsKey("showingResultsForRenderer") && parsedShowingResultsFor == null) {
+                                parsedShowingResultsFor = InnerTubeXParser.parseShowingResultsFor(itemObj)
+                            }
+                        }
+                        if (secObj.containsKey("musicCardShelfRenderer") && parsedTopResult == null) {
+                            parsedTopResult = InnerTubeXParser.parseCardShelfHeader(secObj)
+                        }
+                        val shelfContents = secObj["musicShelfRenderer"]?.jsonObject?.get("contents")?.jsonArray
+                            ?: secObj["musicCardShelfRenderer"]?.jsonObject?.get("contents")?.jsonArray
+                            ?: continue
+                        for (item in shelfContents) {
+                            val itemObj = item.jsonObject
+                            val renderer = itemObj["musicResponsiveListItemRenderer"]?.jsonObject
+                            if (renderer != null) {
+                                val track = parseMusicResponsiveListItem(renderer)
+                                if (track != null) outTracksAdd(tracks, track)
+                                continue
+                            }
+                            if (itemObj.containsKey("musicTwoRowItemRenderer")) {
+                                InnerTubeXParser.parseTwoRowItem(itemObj)?.let { twoRow ->
+                                    tracks.add(twoRow.toTrack())
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         } catch (e: Exception) {
-            Log.w(TAG, "Error parsing search results for '$query': ${e.message}")
+            runCatching { Log.w(TAG, "Error parsing search results for '$query': ${e.message}") }
+        }
+
+        if (mutateVolatile) {
+            lastTopResult = parsedTopResult
+            lastDidYouMean = parsedDidYouMean
+            lastShowingResultsFor = parsedShowingResultsFor
+            lastChips = parsedChips
         }
 
         val filtered = tracks.filter { !ContentQualityFilter.shouldReject(it, query) }
-        TrackDeduplicator.deduplicate(filtered)
-    }
-
-    private fun extractTracksFromSearch(root: JsonObject, outTracks: MutableList<Track>) {
-        val tabbed = root["contents"]?.jsonObject
-            ?.get("tabbedSearchResultsRenderer")?.jsonObject
-            ?.get("tabs")?.jsonArray?.firstOrNull()?.jsonObject
-            ?.get("tabRenderer")?.jsonObject
-            ?.get("content")?.jsonObject
-            ?.get("sectionListRenderer")?.jsonObject
-            ?.get("contents")?.jsonArray ?: return
-
-        for (section in tabbed) {
-            val shelfContents = section.jsonObject["musicShelfRenderer"]?.jsonObject?.get("contents")?.jsonArray
-                ?: section.jsonObject["musicCardShelfRenderer"]?.jsonObject?.get("contents")?.jsonArray
-                ?: continue
-
-            for (item in shelfContents) {
-                val renderer = item.jsonObject["musicResponsiveListItemRenderer"]?.jsonObject ?: continue
-                val track = parseMusicResponsiveListItem(renderer)
-                if (track != null) {
-                    outTracks.add(track)
-                }
+        val result = TrackDeduplicator.deduplicate(filtered)
+        if (mutateVolatile && (result.isNotEmpty() || parsedDidYouMean != null)) {
+            synchronized(cache) {
+                cache[cacheKey] = CachedSearch(
+                    tracks = result,
+                    didYouMean = parsedDidYouMean,
+                    showingResultsFor = parsedShowingResultsFor,
+                    topResult = parsedTopResult,
+                    chips = parsedChips,
+                    at = nowMsProvider()
+                )
             }
         }
+        runCatching {
+            Log.d(TAG, "search filter=$normFilter resultCount=${result.size} top=${parsedTopResult?.title} dym=${parsedDidYouMean?.correctedQuery}")
+        }
+        result
+    }
+
+    private fun outTracksAdd(outTracks: MutableList<Track>, track: Track) {
+        outTracks.add(track)
+    }
+
+    private fun TwoRowItem.toTrack(): Track {
+        return Track(
+            id = browseId ?: id,
+            title = title,
+            artist = subtitle ?: "",
+            artworkUrl = upgradeYoutubeArtworkUrl(thumbnailUrl),
+            provider = ProviderId.YOUTUBE_MUSIC,
+            albumId = if (pageType == "album") browseId else null,
+            artistChannelId = if (pageType == "artist") browseId else null,
+            type = pageType
+        )
     }
 
     private fun parseMusicResponsiveListItem(renderer: JsonObject): Track? {
@@ -331,12 +480,19 @@ class InnerTubeXProvider @Inject constructor(
                     ?: continue
 
                 for (item in items) {
-                    val renderer = item.jsonObject["musicResponsiveListItemRenderer"]?.jsonObject
-                        ?: item.jsonObject["musicTwoRowItemRenderer"]?.jsonObject
-                        ?: continue
-                    val track = parseMusicResponsiveListItem(renderer)
-                    if (track != null) {
-                        tracks.add(track)
+                    val itemObj = item.jsonObject
+                    val renderer = itemObj["musicResponsiveListItemRenderer"]?.jsonObject
+                    if (renderer != null) {
+                        val track = parseMusicResponsiveListItem(renderer)
+                        if (track != null) {
+                            tracks.add(track)
+                        }
+                        continue
+                    }
+                    if (itemObj.containsKey("musicTwoRowItemRenderer")) {
+                        InnerTubeXParser.parseTwoRowItem(itemObj)?.let { twoRow ->
+                            tracks.add(twoRow.toTrack())
+                        }
                     }
                 }
             }
@@ -346,6 +502,100 @@ class InnerTubeXProvider @Inject constructor(
 
         val filtered = tracks.filter { !ContentQualityFilter.shouldReject(it) }
         TrackDeduplicator.deduplicate(filtered)
+    }
+
+    suspend fun getMoodsAndGenres(): MoodGenreCatalog = withContext(Dispatchers.IO) {
+        val now = nowMsProvider()
+        MoodGenreCache.get(now)?.let { cached ->
+            Log.d(TAG, "moods moods=${cached.moods.size} genres=${cached.genres.size} hit=true")
+            return@withContext cached
+        }
+
+        val requestBody = """
+            {
+                "context": {
+                    "client": {
+                        "clientName": "WEB_REMIX",
+                        "clientVersion": "$CLIENT_VERSION",
+                        "hl": "en",
+                        "gl": "IN"
+                    }
+                },
+                "browseId": "FEmusic_moods_and_genres"
+            }
+        """.trimIndent()
+
+        val root = try {
+            postInnerTube("browse", requestBody)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed fetching moods_and_genres: ${e.message}")
+            null
+        }
+        if (root == null) {
+            return@withContext MoodGenreCache.getStale() ?: MoodGenreCatalog(emptyList(), emptyList(), now)
+        }
+
+        val moods = mutableListOf<MoodGenreItem>()
+        val genres = mutableListOf<MoodGenreItem>()
+        try {
+            val sections = root["contents"]?.jsonObject
+                ?.get("singleColumnBrowseResultsRenderer")?.jsonObject
+                ?.get("tabs")?.jsonArray?.firstOrNull()?.jsonObject
+                ?.get("tabRenderer")?.jsonObject
+                ?.get("content")?.jsonObject
+                ?.get("sectionListRenderer")?.jsonObject
+                ?.get("contents")?.jsonArray
+
+            if (sections == null) {
+                Log.d(TAG, "moods shape=${root.keys}")
+                return@withContext MoodGenreCatalog(emptyList(), emptyList(), now)
+            }
+
+            val moodKeywords = listOf("workout", "chill", "focus", "party", "sleep", "energy", "feel good", "romance")
+            for (section in sections) {
+                val secObj = section.jsonObject
+                val items = secObj["musicCarouselShelfRenderer"]?.jsonObject?.get("contents")?.jsonArray
+                    ?: secObj["gridRenderer"]?.jsonObject?.get("items")?.jsonArray
+                    ?: continue
+
+                for (item in items) {
+                    val nav = item.jsonObject["musicNavigationButtonRenderer"]?.jsonObject ?: continue
+                    val label = nav["buttonText"]?.jsonObject
+                        ?.get("runs")?.jsonArray?.firstOrNull()?.jsonObject
+                        ?.get("text")?.jsonPrimitive?.contentOrNull?.trim()
+                        ?: continue
+                    val params = nav["clickCommand"]?.jsonObject
+                        ?.get("browseEndpoint")?.jsonObject
+                        ?.get("params")?.jsonPrimitive?.contentOrNull
+                        ?: nav["navigationEndpoint"]?.jsonObject
+                            ?.get("browseEndpoint")?.jsonObject
+                            ?.get("params")?.jsonPrimitive?.contentOrNull
+                        ?: nav["clickTrackingParams"]?.jsonPrimitive?.contentOrNull
+                        ?: continue
+
+                    val lower = label.lowercase()
+                    val kind = if (moodKeywords.any { lower.contains(it) }) Kind.MOOD else Kind.GENRE
+                    val entry = MoodGenreItem(label = label, params = params, kind = kind)
+                    if (kind == Kind.MOOD) moods.add(entry) else genres.add(entry)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Error parsing moods_and_genres: ${e.message}")
+        }
+
+        if (moods.isEmpty() && genres.isEmpty()) {
+            Log.d(TAG, "moods shape=${root.keys}")
+            return@withContext MoodGenreCache.getStale() ?: MoodGenreCatalog(emptyList(), emptyList(), now)
+        }
+
+        val catalog = MoodGenreCatalog(
+            moods = moods.distinctBy { it.params },
+            genres = genres.distinctBy { it.params },
+            fetchedAt = now
+        )
+        MoodGenreCache.put(catalog)
+        Log.d(TAG, "moods moods=${catalog.moods.size} genres=${catalog.genres.size} hit=false")
+        catalog
     }
 
     suspend fun getAlbum(albumId: String): List<Track> = withContext(Dispatchers.IO) {
@@ -421,9 +671,18 @@ class InnerTubeXProvider @Inject constructor(
                     ?: continue
 
                 for (item in shelfContents) {
-                    val renderer = item.jsonObject["musicResponsiveListItemRenderer"]?.jsonObject ?: continue
-                    val track = parseMusicResponsiveListItem(renderer)
-                    if (track != null) tracks.add(track)
+                    val itemObj = item.jsonObject
+                    val renderer = itemObj["musicResponsiveListItemRenderer"]?.jsonObject
+                    if (renderer != null) {
+                        val track = parseMusicResponsiveListItem(renderer)
+                        if (track != null) tracks.add(track)
+                        continue
+                    }
+                    if (itemObj.containsKey("musicTwoRowItemRenderer")) {
+                        InnerTubeXParser.parseTwoRowItem(itemObj)?.let { twoRow ->
+                            tracks.add(twoRow.toTrack())
+                        }
+                    }
                 }
             }
         } catch (e: Exception) {

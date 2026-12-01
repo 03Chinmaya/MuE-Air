@@ -17,11 +17,25 @@ export interface RateLimitOptions {
 }
 
 export function getClientIp(c: Context): string {
+  const trustProxy = process.env.TRUST_PROXY === 'true';
   const forwarded = c.req.header('x-forwarded-for');
-  if (forwarded) {
-    return forwarded.split(',')[0].trim();
+  if (trustProxy && forwarded) {
+    const parts = forwarded
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length > 0) {
+      // Use the rightmost entry appended by the trusted reverse proxy, not client-supplied prefixes.
+      return parts[parts.length - 1];
+    }
   }
-  return c.req.header('cf-connecting-ip') || 'anonymous-ip';
+  const realIp = c.req.header('x-real-ip')?.trim();
+  if (realIp) {
+    return realIp;
+  }
+  const peerIp = (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)
+    ?.incoming?.socket?.remoteAddress;
+  return peerIp || 'unknown';
 }
 
 export function rateLimit(options: RateLimitOptions) {

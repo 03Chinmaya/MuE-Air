@@ -27,10 +27,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import coil3.request.crossfade
 import dev.chrisbanes.haze.HazeState
 
 /**
@@ -59,7 +63,12 @@ fun CategoryCard(
     ) {
         if (!backdropArtworkUrl.isNullOrBlank()) {
             AsyncImage(
-                model = backdropArtworkUrl,
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(backdropArtworkUrl)
+                    .size(264, 264)
+                    .allowHardware(true)
+                    .crossfade(false)
+                    .build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -78,7 +87,24 @@ fun CategoryCard(
                         )
                     )
             )
+            if (MaterialTheme.colorScheme.background.luminance() > 0.5f) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.Black.copy(alpha = 0.45f)
+                                )
+                            )
+                        )
+                )
+            }
         }
+        val hasBackdrop = !backdropArtworkUrl.isNullOrBlank()
+        val titleColor = if (hasBackdrop) Color.White else MaterialTheme.colorScheme.onSurface
+        val countColor = if (hasBackdrop) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
         Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
         if (isWide) {
             Row(
@@ -110,7 +136,7 @@ fun CategoryCard(
                             text = title,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = titleColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -118,7 +144,7 @@ fun CategoryCard(
                         Text(
                             text = count,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MutedGrey,
+                            color = countColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -132,7 +158,12 @@ fun CategoryCard(
                     ) {
                         artworkPreviews.take(3).forEach { url ->
                             AsyncImage(
-                                model = url,
+                                model = ImageRequest.Builder(LocalContext.current)
+                                    .data(url)
+                                    .size(96, 96)
+                                    .allowHardware(true)
+                                    .crossfade(false)
+                                    .build(),
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
@@ -176,7 +207,12 @@ fun CategoryCard(
                         ) {
                             artworkPreviews.take(2).forEach { url ->
                                 AsyncImage(
-                                    model = url,
+                                    model = ImageRequest.Builder(LocalContext.current)
+                                        .data(url)
+                                        .size(96, 96)
+                                        .allowHardware(true)
+                                        .crossfade(false)
+                                        .build(),
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
@@ -196,7 +232,7 @@ fun CategoryCard(
                         text = title,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = titleColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -204,7 +240,7 @@ fun CategoryCard(
                     Text(
                         text = count,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MutedGrey,
+                        color = countColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

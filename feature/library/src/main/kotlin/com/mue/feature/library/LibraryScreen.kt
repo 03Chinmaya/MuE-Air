@@ -24,14 +24,13 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -63,7 +62,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
-import com.mue.core.design.CategoryCard
 import com.mue.core.design.GlassDialog
 import com.mue.core.design.HeroCard
 import com.mue.core.design.ListRow
@@ -86,23 +84,24 @@ fun LibraryScreen(
     onNavigate: (String) -> Unit = {},
     viewModel: LibraryViewModel = hiltViewModel()
 ) {
-    val likedCount by viewModel.likedCount.collectAsStateWithLifecycle()
-    val downloadsCount by viewModel.downloadsCount.collectAsStateWithLifecycle()
-    val playlistsCount by viewModel.playlistsCount.collectAsStateWithLifecycle()
-    val historyCount by viewModel.historyCount.collectAsStateWithLifecycle()
-    val unifiedPlaylists by viewModel.unifiedPlaylists.collectAsStateWithLifecycle()
-
-    val likedArtworks by viewModel.likedArtworks.collectAsStateWithLifecycle()
-    val historyArtworks by viewModel.historyArtworks.collectAsStateWithLifecycle()
-    val playlistArtworks by viewModel.playlistArtworks.collectAsStateWithLifecycle()
-
-    val librarySortOrder by viewModel.librarySortOrder.collectAsStateWithLifecycle()
-    val libraryViewMode by viewModel.libraryViewMode.collectAsStateWithLifecycle()
-
     var showSortFilterSheet by remember { mutableStateOf(false) }
     var selectedFilter by remember { mutableStateOf("All") }
 
     val sortSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val listState = rememberLazyListState()
+    val reselectFlow = com.mue.core.design.LocalTabReselectFlow.current
+
+    androidx.compose.runtime.LaunchedEffect(reselectFlow) {
+        reselectFlow?.collect { route ->
+            if (route == "library") {
+                if (listState.firstVisibleItemIndex != 0) {
+                    listState.animateScrollToItem(0)
+                } else {
+                    viewModel.refresh()
+                }
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -148,375 +147,76 @@ fun LibraryScreen(
                 }
             }
 
-            // Quick Filter Buttons: View Mode Toggle & Sort/Filter Sheet
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
+            // Quick Filter Button: Sort/Filter Sheet (list-only collections)
+            IconButton(
+                onClick = { showSortFilterSheet = true },
+                modifier = Modifier.size(34.dp)
             ) {
-                IconButton(
-                    onClick = {
-                        val nextMode = if (libraryViewMode == "grid") "list" else "grid"
-                        viewModel.setLibraryViewMode(nextMode)
-                    },
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        imageVector = if (libraryViewMode == "grid") SfIcons.ListView else SfIcons.GridView,
-                        contentDescription = "Toggle View Mode",
-                        tint = PureWhite,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = { showSortFilterSheet = true },
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        imageVector = SfIcons.Filter,
-                        contentDescription = "Sort & Filter",
-                        tint = PureWhite,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+                Icon(
+                    imageVector = SfIcons.Filter,
+                    contentDescription = "Sort & Filter",
+                    tint = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
 
-        // Main Library Scrolling Content
-        if (libraryViewMode == "grid") {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = LayoutTokens.ListBottomPaddingWithMiniPlayer),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    // Header item: Hero Quick-Access Row
-                    item(key = "bento_hero_row", span = { GridItemSpan(2) }) {
-                        Column {
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                contentPadding = PaddingValues(vertical = 4.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                if (selectedFilter == "All" || selectedFilter == "Liked") {
-                                    item(key = "hero_liked") {
-                                        HeroCard(
-                                            title = "Liked Songs",
-                                            count = "$likedCount songs",
-                                            icon = SfIcons.Favorite,
-                                            artworkPreviews = likedArtworks,
-                                            onClick = { onNavigate("library/liked") },
-                                            modifier = Modifier.width(if (selectedFilter == "Liked") 220.dp else 155.dp),
-                                            hazeState = hazeState
-                                        )
-                                    }
-                                }
-                                if (selectedFilter == "All" || selectedFilter == "Downloaded") {
-                                    item(key = "hero_downloads") {
-                                        HeroCard(
-                                            title = "Downloads",
-                                            count = "$downloadsCount tracks",
-                                            icon = SfIcons.Download,
-                                            artworkPreviews = emptyList(),
-                                            onClick = { onNavigate("library/downloads") },
-                                            modifier = Modifier.width(if (selectedFilter == "Downloaded") 220.dp else 155.dp),
-                                            hazeState = hazeState
-                                        )
-                                    }
-                                }
-                                if (selectedFilter == "All" || selectedFilter == "Recent") {
-                                    item(key = "hero_history") {
-                                        HeroCard(
-                                            title = "Recently Played",
-                                            count = "$historyCount tracks",
-                                            icon = SfIcons.History,
-                                            artworkPreviews = historyArtworks,
-                                            onClick = { onNavigate("library/history") },
-                                            modifier = Modifier.width(if (selectedFilter == "Recent") 220.dp else 155.dp),
-                                            hazeState = hazeState
-                                        )
-                                    }
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Text(
-                                text = "COLLECTIONS",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontFamily = FontFamily.SansSerif,
-                                    fontWeight = FontWeight.Black
-                                ),
-                                color = MaterialTheme.colorScheme.onBackground,
-                                letterSpacing = 1.2.sp
-                            )
-                        }
-                    }
-
-                    // 2-Column Bento Category Grid items
-                    item(key = "bento_playlists") {
-                        CategoryCard(
-                            title = "Playlists",
-                            count = "$playlistsCount mixes",
-                            icon = SfIcons.Playlists,
-                            artworkPreviews = playlistArtworks,
-                            onClick = { onNavigate("library/playlists") },
-                            hazeState = hazeState
-                        )
-                    }
-
-                    if (selectedFilter == "All") {
-                        item(key = "bento_albums") {
-                            CategoryCard(
-                                title = "Albums",
-                                count = "Saved albums",
-                                icon = SfIcons.MusicNote,
-                                onClick = { /* TODO */ },
-                                hazeState = hazeState
-                            )
-                        }
-
-                        item(key = "bento_artists") {
-                            CategoryCard(
-                                title = "Artists",
-                                count = "Followed artists",
-                                icon = SfIcons.Person,
-                                onClick = { /* TODO */ },
-                                hazeState = hazeState
-                            )
-                        }
-                    }
-
-                    if (selectedFilter in listOf("All", "Liked")) {
-                        item(key = "bento_songs") {
-                            CategoryCard(
-                                title = "Songs",
-                                count = "$likedCount tracks",
-                                icon = SfIcons.MusicNote,
-                                onClick = { onNavigate("library/liked") },
-                                hazeState = hazeState
-                            )
-                        }
-                    }
-
-                    if (selectedFilter in listOf("All", "Recent")) {
-                        // Wide 2-Column spanning tile
-                        item(key = "bento_made_for_you", span = { GridItemSpan(2) }) {
-                            CategoryCard(
-                                title = "Made for You",
-                                count = "Daily discovery & personal mixes",
-                                icon = SfIcons.Shuffle,
-                                isWide = true,
-                                artworkPreviews = playlistArtworks,
-                                onClick = { /* TODO */ },
-                                hazeState = hazeState
-                            )
-                        }
-                    }
-
-                    if (selectedFilter in listOf("All", "Downloaded")) {
-                        item(key = "bento_downloads") {
-                            CategoryCard(
-                                title = "Downloads",
-                                count = "$downloadsCount offline",
-                                icon = SfIcons.Download,
-                                onClick = { onNavigate("library/downloads") },
-                                hazeState = hazeState
-                            )
-                        }
-
-                        item(key = "bento_local_files") {
-                            CategoryCard(
-                                title = "Local Files",
-                                count = "Device audio",
-                                icon = SfIcons.Library,
-                                onClick = { onNavigate("library/downloads") },
-                                hazeState = hazeState
-                            )
-                        }
-                    }
-
-                    if (selectedFilter in listOf("All", "Liked")) {
-                        item(key = "bento_liked") {
-                            CategoryCard(
-                                title = "Liked",
-                                count = "$likedCount tracks",
-                                icon = SfIcons.Favorite,
-                                onClick = { onNavigate("library/liked") },
-                                hazeState = hazeState
-                            )
-                        }
-                    }
-
-                    if (selectedFilter in listOf("All", "Recent")) {
-                        item(key = "bento_history") {
-                            CategoryCard(
-                                title = "History",
-                                count = "$historyCount tracks",
-                                icon = SfIcons.History,
-                                onClick = { onNavigate("library/history") },
-                                hazeState = hazeState
-                            )
-                        }
-                    }
-                }
-            } else {
-                // List View Mode
-                LazyColumn(
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = LayoutTokens.ListBottomPaddingWithMiniPlayer),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    item(key = "list_hero_row") {
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            contentPadding = PaddingValues(vertical = 4.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            if (selectedFilter == "All" || selectedFilter == "Liked") {
-                                item(key = "hero_liked_list") {
-                                    HeroCard(
-                                        title = "Liked Songs",
-                                        count = "$likedCount songs",
-                                        icon = SfIcons.Favorite,
-                                        artworkPreviews = likedArtworks,
-                                        onClick = { onNavigate("library/liked") },
-                                        modifier = Modifier.width(if (selectedFilter == "Liked") 220.dp else 155.dp),
-                                        hazeState = hazeState
-                                    )
-                                }
-                            }
-                            if (selectedFilter == "All" || selectedFilter == "Downloaded") {
-                                item(key = "hero_downloads_list") {
-                                    HeroCard(
-                                        title = "Downloads",
-                                        count = "$downloadsCount tracks",
-                                        icon = SfIcons.Download,
-                                        artworkPreviews = emptyList(),
-                                        onClick = { onNavigate("library/downloads") },
-                                        modifier = Modifier.width(if (selectedFilter == "Downloaded") 220.dp else 155.dp),
-                                        hazeState = hazeState
-                                    )
-                                }
-                            }
-                            if (selectedFilter == "All" || selectedFilter == "Recent") {
-                                item(key = "hero_history_list") {
-                                    HeroCard(
-                                        title = "Recently Played",
-                                        count = "$historyCount tracks",
-                                        icon = SfIcons.History,
-                                        artworkPreviews = historyArtworks,
-                                        onClick = { onNavigate("library/history") },
-                                        modifier = Modifier.width(if (selectedFilter == "Recent") 220.dp else 155.dp),
-                                        hazeState = hazeState
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Text(
-                            text = "COLLECTIONS",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontFamily = FontFamily.SansSerif,
-                                fontWeight = FontWeight.Black
-                            ),
-                            color = MaterialTheme.colorScheme.onBackground,
-                            letterSpacing = 1.2.sp
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                    }
-
-                    item(key = "row_playlists") {
-                        ListRow(
-                            title = "Playlists",
-                            subtitle = "$playlistsCount personal & imported mixes",
-                            leadingIcon = SfIcons.Playlists,
-                            onClick = { onNavigate("library/playlists") }
-                        )
-                    }
-
-                    if (selectedFilter == "All") {
-                        item(key = "row_albums") {
-                            ListRow(
-                                title = "Albums",
-                                subtitle = "Saved albums & EPs",
-                                leadingIcon = SfIcons.MusicNote,
-                                onClick = { /* TODO */ }
-                            )
-                        }
-                        item(key = "row_artists") {
-                            ListRow(
-                                title = "Artists",
-                                subtitle = "Followed artists",
-                                leadingIcon = SfIcons.Person,
-                                onClick = { /* TODO */ }
-                            )
-                        }
-                    }
-
-                    if (selectedFilter in listOf("All", "Liked")) {
-                        item(key = "row_songs") {
-                            ListRow(
-                                title = "Songs",
-                                subtitle = "$likedCount tracks",
-                                leadingIcon = SfIcons.MusicNote,
-                                onClick = { onNavigate("library/liked") }
-                            )
-                        }
-                    }
-
-                    if (selectedFilter in listOf("All", "Recent")) {
-                        item(key = "row_made_for_you") {
-                            ListRow(
-                                title = "Made for You",
-                                subtitle = "Personal mixes and discovery",
-                                leadingIcon = SfIcons.Shuffle,
-                                onClick = { /* TODO */ }
-                            )
-                        }
-                    }
-
-                    if (selectedFilter in listOf("All", "Downloaded")) {
-                        item(key = "row_downloads") {
-                            ListRow(
-                                title = "Downloads",
-                                subtitle = "$downloadsCount offline tracks ready",
-                                leadingIcon = SfIcons.Download,
-                                onClick = { onNavigate("library/downloads") }
-                            )
-                        }
-                        item(key = "row_local_files") {
-                            ListRow(
-                                title = "Local Files",
-                                subtitle = "Tracks on device storage",
-                                leadingIcon = SfIcons.Library,
-                                onClick = { onNavigate("library/downloads") }
-                            )
-                        }
-                    }
-
-                    if (selectedFilter in listOf("All", "Liked")) {
-                        item(key = "row_liked") {
-                            ListRow(
-                                title = "Liked",
-                                subtitle = "$likedCount favorite songs",
-                                leadingIcon = SfIcons.Favorite,
-                                onClick = { onNavigate("library/liked") }
-                            )
-                        }
-                    }
-
-                    if (selectedFilter in listOf("All", "Recent")) {
-                        item(key = "row_history") {
-                            ListRow(
-                                title = "History",
-                                subtitle = "$historyCount recently played tracks",
-                                leadingIcon = SfIcons.History,
-                                onClick = { onNavigate("library/history") }
-                            )
-                        }
-                    }
-                }
+        // Main Library Scrolling Content (List View Only)
+        LibraryErrorBannerSlot(viewModel = viewModel)
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = LayoutTokens.ListBottomPaddingWithMiniPlayer),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            item(key = "list_hero_row") {
+                LibraryHeroRowSlot(
+                    viewModel = viewModel,
+                    selectedFilter = selectedFilter,
+                    hazeState = hazeState,
+                    onNavigate = onNavigate,
+                    extraBottomSpace = true
+                )
             }
+
+            item(key = "row_playlists") {
+                val playlistsCount by viewModel.playlistsCount.collectAsStateWithLifecycle()
+                ListRow(
+                    title = "Playlists",
+                    subtitle = "$playlistsCount personal & imported mixes",
+                    leadingIcon = SfIcons.Playlists,
+                    onClick = { onNavigate("library/playlists") }
+                )
+            }
+
+            item(key = "row_local_files") {
+                ListRow(
+                    title = "Local Files",
+                    subtitle = "Tracks on device storage",
+                    leadingIcon = SfIcons.Library,
+                    onClick = { onNavigate("library/local_files") }
+                )
+            }
+
+            item(key = "row_import_playlists") {
+                ListRow(
+                    title = "Import Playlists",
+                    subtitle = "Spotify / YouTube",
+                    leadingIcon = Icons.AutoMirrored.Filled.PlaylistAdd,
+                    onClick = { onNavigate("import_playlists") }
+                )
+            }
+
+            item(key = "row_cached_songs") {
+                val cachedCount by viewModel.cachedSongsCount.collectAsStateWithLifecycle()
+                ListRow(
+                    title = "Cached Songs",
+                    subtitle = "$cachedCount cached",
+                    leadingIcon = Icons.Rounded.CloudDone,
+                    onClick = { onNavigate("library/cached") }
+                )
+            }
+        }
         }
 
     // Sort & Filter Bottom Sheet
@@ -563,53 +263,6 @@ fun LibraryScreen(
                         modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)
                     )
 
-                    // View Mode Selector
-                    Text(
-                        text = "VIEW MODE",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MutedGrey,
-                        letterSpacing = 1.sp,
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        listOf("grid" to "Grid View", "list" to "List View").forEach { (mode, label) ->
-                            val isModeSelected = libraryViewMode == mode
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (isModeSelected) PureWhite else PureWhite.copy(alpha = 0.08f))
-                                    .clickable { viewModel.setLibraryViewMode(mode) }
-                                    .padding(vertical = 10.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (mode == "grid") SfIcons.GridView else SfIcons.ListView,
-                                        contentDescription = null,
-                                        tint = if (isModeSelected) PureBlack else PureWhite,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = label,
-                                        color = if (isModeSelected) PureBlack else PureWhite,
-                                        fontWeight = if (isModeSelected) FontWeight.Bold else FontWeight.Medium,
-                                        fontSize = 13.sp
-                                    )
-                                }
-                            }
-                        }
-                    }
-
                     // Filter Options
                     Text(
                         text = "FILTER",
@@ -655,6 +308,7 @@ fun LibraryScreen(
                         letterSpacing = 1.sp,
                         modifier = Modifier.padding(bottom = 8.dp)
                     )
+                    val librarySortOrder by viewModel.librarySortOrder.collectAsStateWithLifecycle()
                     val sortOptions = listOf("Recently Added", "A-Z", "Most Played", "Recently Played")
                     sortOptions.forEach { option ->
                         Row(
@@ -689,6 +343,106 @@ fun LibraryScreen(
                     Spacer(modifier = Modifier.height(28.dp))
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun LibraryErrorBannerSlot(viewModel: LibraryViewModel) {
+    val libraryError by viewModel.error.collectAsStateWithLifecycle()
+    if (!libraryError.isNullOrBlank()) {
+        Text(
+            text = libraryError!!,
+            color = com.mue.core.design.AccentRed,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun LibraryHeroRowSlot(
+    viewModel: LibraryViewModel,
+    selectedFilter: String,
+    hazeState: HazeState?,
+    onNavigate: (String) -> Unit,
+    extraBottomSpace: Boolean = false
+) {
+    val stats by viewModel.heroStats.collectAsStateWithLifecycle()
+    Column {
+        val heroWidth = if (selectedFilter != "All") 260.dp else 220.dp
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            if (selectedFilter == "All" || selectedFilter == "Recent") {
+                item(key = "hero_history") {
+                    HeroCard(
+                        title = "Recently Played",
+                        count = "${stats.historyCount} tracks",
+                        icon = SfIcons.History,
+                        artworkPreviews = stats.historyArtworks,
+                        backdropArtworkUrl = stats.historyArtworks.firstOrNull(),
+                        onClick = { onNavigate("library/history") },
+                        modifier = Modifier.width(heroWidth).height(145.dp),
+                        hazeState = hazeState
+                    )
+                }
+            }
+            if (selectedFilter == "All" || selectedFilter == "Liked") {
+                item(key = "hero_liked") {
+                    HeroCard(
+                        title = "Liked Songs",
+                        count = "${stats.likedCount} songs",
+                        icon = SfIcons.Favorite,
+                        artworkPreviews = stats.likedArtworks,
+                        backdropArtworkUrl = stats.likedArtworks.firstOrNull(),
+                        onClick = { onNavigate("library/liked") },
+                        modifier = Modifier.width(heroWidth).height(145.dp),
+                        hazeState = hazeState
+                    )
+                }
+            }
+            if (selectedFilter == "All" || selectedFilter == "Downloaded") {
+                item(key = "hero_downloads") {
+                    HeroCard(
+                        title = "Downloads",
+                        count = "${stats.downloadsCount} tracks",
+                        icon = SfIcons.Download,
+                        artworkPreviews = stats.downloadedArtworks,
+                        backdropArtworkUrl = stats.downloadedArtworks.firstOrNull(),
+                        onClick = { onNavigate("library/downloads") },
+                        modifier = Modifier.width(heroWidth).height(145.dp),
+                        hazeState = hazeState
+                    )
+                }
+                item(key = "hero_cached") {
+                    HeroCard(
+                        title = "Cached Songs",
+                        count = "${stats.cachedCount} cached",
+                        icon = Icons.Rounded.CloudDone,
+                        artworkPreviews = stats.cachedArtworks,
+                        backdropArtworkUrl = stats.cachedArtworks.firstOrNull(),
+                        onClick = { onNavigate("library/cached") },
+                        modifier = Modifier.width(heroWidth).height(145.dp),
+                        hazeState = hazeState
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+        Text(
+            text = "COLLECTIONS",
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontFamily = FontFamily.SansSerif,
+                fontWeight = FontWeight.Black
+            ),
+            color = MaterialTheme.colorScheme.onBackground,
+            letterSpacing = 1.2.sp
+        )
+        if (extraBottomSpace) {
+            Spacer(modifier = Modifier.height(4.dp))
         }
     }
 }

@@ -19,15 +19,20 @@ import com.mue.core.datastore.SettingsDataStore
 
 import com.mue.core.player.DownloadManager
 import com.mue.core.player.MediaCacheManager
+import com.mue.core.player.PlayerController
 import com.mue.core.network.UpdateChecker
 import com.mue.core.network.UpdateInfo
+import com.mue.core.providers.InnerTubeXProvider
+import com.mue.core.providers.MoodGenreCatalog
 import com.mue.feature.settings.BuildConfig
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -52,6 +57,19 @@ data class LinkedDeviceItem(
     val isCurrent: Boolean
 )
 
+sealed class Target {
+    data class Row(val key: String) : Target()
+    data class SubScreen(val route: String, val isOnlineOnly: Boolean = false) : Target()
+}
+
+data class SettingsEntry(
+    val title: String,
+    val subtitle: String?,
+    val section: String,
+    val keywords: List<String>,
+    val target: Target
+)
+
 typealias SettingSection = SettingItem
 
 @HiltViewModel
@@ -62,7 +80,9 @@ class SettingsViewModel @Inject constructor(
     private val authRepository: AuthRepository,
     private val databaseWiper: DatabaseWiper,
     private val mediaCacheManager: MediaCacheManager,
-    private val updateChecker: UpdateChecker
+    private val updateChecker: UpdateChecker,
+    private val innerTubeXProvider: InnerTubeXProvider,
+    internal val playerController: PlayerController
 ) : ViewModel() {
 
     sealed interface UpdateCheckState {
@@ -87,6 +107,9 @@ class SettingsViewModel @Inject constructor(
 
     private val _linkedDevices = MutableStateFlow<List<LinkedDeviceItem>>(emptyList())
     val linkedDevices: StateFlow<List<LinkedDeviceItem>> = _linkedDevices.asStateFlow()
+
+    private val _error = MutableStateFlow<String?>(null)
+    val error: StateFlow<String?> = _error.asStateFlow()
 
     init {
         fetchServerVersion()
@@ -142,6 +165,60 @@ class SettingsViewModel @Inject constructor(
     fun setSettingsSyncEnabled(enabled: Boolean) {
         viewModelScope.launch {
             settingsDataStore.setSettingsSyncEnabled(enabled)
+        }
+    }
+
+    val searchAutoCorrect: StateFlow<Boolean> = settingsDataStore.searchAutoCorrectFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    fun setSearchAutoCorrect(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setSearchAutoCorrect(enabled)
+        }
+    }
+
+    val searchBlockLowRelevance: StateFlow<Boolean> = settingsDataStore.searchBlockLowRelevanceFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    fun setSearchBlockLowRelevance(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setSearchBlockLowRelevance(enabled)
+        }
+    }
+
+    val searchLanguageFilter: StateFlow<String> = settingsDataStore.searchLanguageFilterFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
+    fun setSearchLanguageFilter(value: String) {
+        viewModelScope.launch {
+            settingsDataStore.setSearchLanguageFilter(value)
+        }
+    }
+
+    val searchMoodGenreFilter: StateFlow<String> = settingsDataStore.searchMoodGenreFilterFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
+    private val _moodGenreCatalog = MutableStateFlow<MoodGenreCatalog?>(null)
+    val moodGenreCatalog: StateFlow<MoodGenreCatalog?> = _moodGenreCatalog.asStateFlow()
+
+    fun refreshMoodGenreCatalog() {
+        viewModelScope.launch {
+            _moodGenreCatalog.value = innerTubeXProvider.getMoodsAndGenres()
+        }
+    }
+
+    fun setSearchMoodGenreFilter(value: String) {
+        viewModelScope.launch {
+            settingsDataStore.setSearchMoodGenreFilter(value)
+        }
+    }
+
+    val searchShowVideos: StateFlow<Boolean> = settingsDataStore.searchShowVideosFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    fun setSearchShowVideos(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setSearchShowVideos(enabled)
         }
     }
 
@@ -215,8 +292,13 @@ class SettingsViewModel @Inject constructor(
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+    val settingsQuery: MutableStateFlow<String> = _searchQuery
 
     fun setSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun setSettingsQuery(query: String) {
         _searchQuery.value = query
     }
 
@@ -258,13 +340,6 @@ class SettingsViewModel @Inject constructor(
             section = "SYSTEM & PREFERENCES"
         ),
         SettingItem(
-            title = "Appearance & Accessibility",
-            subtitle = "Theme, font scale, liquid glass",
-            icon = Icons.Default.Palette,
-            route = "settings/appearance",
-            section = "SYSTEM & PREFERENCES"
-        ),
-        SettingItem(
             title = "About & Updates",
             subtitle = "App version 1.0, release notes",
             icon = Icons.Default.Info,
@@ -294,6 +369,151 @@ class SettingsViewModel @Inject constructor(
 
     val filteredSections: StateFlow<List<SettingItem>> = filteredItems
 
+    val settingsIndex: List<SettingsEntry> = listOf(
+        SettingsEntry(
+            title = "Settings Sync",
+            subtitle = "Automatically sync preferences across your devices",
+            section = "CLOUD SYNC",
+            keywords = listOf("sync", "cloud", "backup", "account"),
+            target = Target.Row("settings_sync")
+        ),
+        SettingsEntry(
+            title = "Search Settings",
+            subtitle = "Auto-correct, relevance, language, mood, videos",
+            section = "SEARCH",
+            keywords = listOf("search", "settings", "filter"),
+            target = Target.SubScreen("settings/search")
+        ),
+        SettingsEntry(
+            title = "Auto-correct search",
+            subtitle = "Show Did you mean banner; never silently rewrites",
+            section = "SEARCH",
+            keywords = listOf("autocorrect", "spell", "did you mean", "typo"),
+            target = Target.SubScreen("settings/search")
+        ),
+        SettingsEntry(
+            title = "Block low-relevance results",
+            subtitle = "Hide results below 35% relevance when Did you mean fires",
+            section = "SEARCH",
+            keywords = listOf("block", "relevance", "filter", "35%"),
+            target = Target.SubScreen("settings/search")
+        ),
+        SettingsEntry(
+            title = "Search language",
+            subtitle = "Filter results by detected language",
+            section = "SEARCH",
+            keywords = listOf("language", "hindi", "english", "filter"),
+            target = Target.SubScreen("settings/search")
+        ),
+        SettingsEntry(
+            title = "Search mood / genre",
+            subtitle = "Bias results toward a mood or genre",
+            section = "SEARCH",
+            keywords = listOf("mood", "genre", "chill", "workout"),
+            target = Target.SubScreen("settings/search")
+        ),
+        SettingsEntry(
+            title = "Show Videos chip",
+            subtitle = "Adds a Videos filter to search results",
+            section = "SEARCH",
+            keywords = listOf("videos", "chip", "video", "youtube"),
+            target = Target.SubScreen("settings/search")
+        ),
+        SettingsEntry(
+            title = "Appearance",
+            subtitle = "Theme, palette, glass, accessibility",
+            section = "APPEARANCE",
+            keywords = listOf("appearance", "theme", "palette", "glass", "accessibility"),
+            target = Target.SubScreen("settings/appearance")
+        ),
+        SettingsEntry(
+            title = "Dark Mode",
+            subtitle = "Always use dark theme with deep contrast",
+            section = "APPEARANCE",
+            keywords = listOf("dark", "theme", "mode"),
+            target = Target.SubScreen("settings/appearance")
+        ),
+        SettingsEntry(
+            title = "Light Mode",
+            subtitle = "Clean Apple-styled light interface with bright surfaces",
+            section = "APPEARANCE",
+            keywords = listOf("light", "theme", "mode"),
+            target = Target.SubScreen("settings/appearance")
+        ),
+        SettingsEntry(
+            title = "Pure Black OLED",
+            subtitle = "Absolute pitch black #000000 for maximum battery savings",
+            section = "APPEARANCE",
+            keywords = listOf("pure black", "oled", "palette", "dark"),
+            target = Target.SubScreen("settings/appearance")
+        ),
+        SettingsEntry(
+            title = "Deep Slate",
+            subtitle = "Subtle dark slate accents with softened contrast",
+            section = "APPEARANCE",
+            keywords = listOf("slate", "deep slate", "palette", "dark"),
+            target = Target.SubScreen("settings/appearance")
+        ),
+        SettingsEntry(
+            title = "Liquid Glass",
+            subtitle = "Dynamic color-reactive glass glow behind player controls",
+            section = "APPEARANCE",
+            keywords = listOf("liquid", "glass", "palette"),
+            target = Target.SubScreen("settings/appearance")
+        ),
+        SettingsEntry(
+            title = "Frosted glass",
+            subtitle = "Apple-style frosted accents (Android 12+)",
+            section = "APPEARANCE",
+            keywords = listOf("frosted", "glass", "blur", "apple"),
+            target = Target.SubScreen("settings/appearance")
+        ),
+        SettingsEntry(
+            title = "Reduce dynamic blur",
+            subtitle = "Blur disabled — higher performance",
+            section = "APPEARANCE",
+            keywords = listOf("reduce", "blur", "dynamic", "performance"),
+            target = Target.SubScreen("settings/appearance")
+        ),
+        SettingsEntry(
+            title = "Reduce Animations",
+            subtitle = "Replaces spring physics and slide animations with instant cuts",
+            section = "APPEARANCE",
+            keywords = listOf("reduce", "animations", "motion", "accessibility"),
+            target = Target.SubScreen("settings/appearance")
+        )
+    ) + allSettings.map { item ->
+        SettingsEntry(
+            title = item.title,
+            subtitle = item.subtitle,
+            section = item.section,
+            keywords = emptyList(),
+            target = Target.SubScreen(item.route, isOnlineOnly = item.isOnlineOnly)
+        )
+    }
+
+    @OptIn(FlowPreview::class)
+    val settingsResults: StateFlow<List<SettingsEntry>> = _searchQuery
+        .debounce(120L)
+        .map { q ->
+            val trimmed = q.trim()
+            if (trimmed.isBlank()) {
+                emptyList()
+            } else {
+                settingsIndex
+                    .filter { entry -> matchesEntry(entry, trimmed) }
+                    .sortedBy { entry -> !entry.title.startsWith(trimmed, ignoreCase = true) }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private fun matchesEntry(entry: SettingsEntry, query: String): Boolean {
+        return entry.title.contains(query, ignoreCase = true) ||
+            (entry.subtitle?.contains(query, ignoreCase = true) == true) ||
+            entry.section.contains(query, ignoreCase = true) ||
+            entry.keywords.any { it.contains(query, ignoreCase = true) }
+    }
+
     val highPerformance: StateFlow<Boolean> = settingsDataStore.highPerformanceFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
@@ -312,13 +532,7 @@ class SettingsViewModel @Inject constructor(
     val crossfade: StateFlow<Boolean> = settingsDataStore.crossfadeFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
-    val automix: StateFlow<Boolean> = settingsDataStore.automixFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
-
     val skipSilence: StateFlow<Boolean> = settingsDataStore.skipSilenceFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
-
-    val spatialAudio: StateFlow<Boolean> = settingsDataStore.spatialAudioFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val losslessAudio: StateFlow<Boolean> = settingsDataStore.losslessAudioFlow
@@ -328,10 +542,44 @@ class SettingsViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val reduceDynamicBlur: StateFlow<Boolean> = settingsDataStore.reduceDynamicBlurFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S
+        )
 
     val liquidGlass: StateFlow<Boolean> = settingsDataStore.liquidGlassFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val frostedGlassEnabled: StateFlow<Boolean> = settingsDataStore.frostedGlassEnabledFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    fun setFrostedGlassEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setFrostedGlassEnabled(enabled)
+        }
+    }
+
+    val liquidNavEnabled: StateFlow<Boolean> = settingsDataStore.liquidNavEnabledFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    fun setLiquidNavEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setLiquidNavEnabled(enabled)
+        }
+    }
+
+    val immersiveBackgroundMode: StateFlow<String> = settingsDataStore.immersiveBackgroundModeFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "gradient")
+
+    fun setImmersiveBackground(mode: String) {
+        viewModelScope.launch {
+            settingsDataStore.setImmersiveBackground(mode)
+        }
+    }
+
+    fun immersiveBackgroundModeEnum(): com.mue.core.design.ImmersiveBackgroundMode =
+        com.mue.core.design.ImmersiveBackgroundMode.fromPreference(immersiveBackgroundMode.value)
 
     val allowGuestsControl: StateFlow<Boolean> = settingsDataStore.allowGuestsControlFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
@@ -368,13 +616,6 @@ class SettingsViewModel @Inject constructor(
 
     fun setHideReadMarks(hide: Boolean) {
         viewModelScope.launch { settingsDataStore.setHideReadMarks(hide) }
-    }
-
-    val appLanguage: StateFlow<String> = settingsDataStore.appLanguageFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "System Default")
-
-    fun setAppLanguage(language: String) {
-        viewModelScope.launch { settingsDataStore.setAppLanguage(language) }
     }
 
     val chatMediaAutoDownload: StateFlow<Boolean> = settingsDataStore.chatMediaAutoDownloadFlow
@@ -426,9 +667,6 @@ class SettingsViewModel @Inject constructor(
 
     val theme: StateFlow<String> = settingsDataStore.themeFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "Pure Black OLED")
-
-    val fontSize: StateFlow<String> = settingsDataStore.fontSizeFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "Medium")
 
     val ltEphemeralChat: StateFlow<Boolean> = settingsDataStore.ltEphemeralChatFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
@@ -489,7 +727,9 @@ class SettingsViewModel @Inject constructor(
                     )
                 }
                 _linkedDevices.value = items
+                _error.value = null
             } catch (_: Exception) {
+                _error.value = "Couldn't update linked devices. Try again."
                 if (_linkedDevices.value.isEmpty()) {
                     _linkedDevices.value = listOf(
                         LinkedDeviceItem(
@@ -507,8 +747,15 @@ class SettingsViewModel @Inject constructor(
     fun revokeDevice(deviceId: String) {
         viewModelScope.launch {
             try {
-                authRepository.revokeDevice(deviceId)
-            } catch (_: Exception) {}
+                val ok = authRepository.revokeDevice(deviceId)
+                if (!ok) {
+                    _error.value = "Couldn't update linked devices. Try again."
+                } else {
+                    _error.value = null
+                }
+            } catch (_: Exception) {
+                _error.value = "Couldn't update linked devices. Try again."
+            }
             _linkedDevices.value = _linkedDevices.value.filter { it.id != deviceId }
         }
     }
@@ -655,21 +902,9 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun setAutomix(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsDataStore.setAutomix(enabled)
-        }
-    }
-
     fun setSkipSilence(enabled: Boolean) {
         viewModelScope.launch {
             settingsDataStore.setSkipSilence(enabled)
-        }
-    }
-
-    fun setSpatialAudio(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsDataStore.setSpatialAudio(enabled)
         }
     }
 
@@ -755,9 +990,5 @@ class SettingsViewModel @Inject constructor(
 
     fun setTheme(theme: String) {
         viewModelScope.launch { settingsDataStore.setTheme(theme) }
-    }
-
-    fun setFontSize(size: String) {
-        viewModelScope.launch { settingsDataStore.setFontSize(size) }
     }
 }

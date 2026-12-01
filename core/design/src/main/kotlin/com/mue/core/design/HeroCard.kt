@@ -25,12 +25,17 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import coil3.request.crossfade
 import dev.chrisbanes.haze.HazeState
 
 const val HERO_CARD_ASPECT = 16f / 9f
@@ -58,7 +63,12 @@ fun HeroCard(
             .clickable(onClick = onClick)
     ) {
         AsyncImage(
-            model = artworkUrl ?: "",
+            model = ImageRequest.Builder(LocalContext.current)
+                .data(artworkUrl ?: "")
+                .size(440, 290)
+                .allowHardware(true)
+                .crossfade(false)
+                .build(),
             contentDescription = title,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
@@ -120,7 +130,12 @@ fun HeroCard(
     ) {
         if (!backdropArtworkUrl.isNullOrBlank()) {
             AsyncImage(
-                model = backdropArtworkUrl,
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(backdropArtworkUrl)
+                    .size(440, 290)
+                    .allowHardware(true)
+                    .crossfade(false)
+                    .build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -141,6 +156,13 @@ fun HeroCard(
             )
         }
 
+        val hasBackdrop = !backdropArtworkUrl.isNullOrBlank()
+        val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
+        val heroTitleColor = if (hasBackdrop) Color.White else MaterialTheme.colorScheme.onSurface
+        val heroCountColor = if (hasBackdrop) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
+        val heroIconBg = if (!hasBackdrop && isLightTheme) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.12f)
+        val heroIconTint = if (hasBackdrop) Color.White else MaterialTheme.colorScheme.onSurface
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -156,13 +178,13 @@ fun HeroCard(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.12f)),
+                        .background(heroIconBg),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = icon,
                         contentDescription = title,
-                        tint = PureWhite,
+                        tint = heroIconTint,
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -174,7 +196,12 @@ fun HeroCard(
                     ) {
                         artworkPreviews.take(3).forEach { url ->
                             AsyncImage(
-                                model = url,
+                                model = ImageRequest.Builder(LocalContext.current)
+                                    .data(url)
+                                    .size(96, 96)
+                                    .allowHardware(true)
+                                    .crossfade(false)
+                                    .build(),
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
@@ -194,7 +221,7 @@ fun HeroCard(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = PureWhite,
+                    color = heroTitleColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -202,7 +229,7 @@ fun HeroCard(
                 Text(
                     text = count,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MutedGrey,
+                    color = heroCountColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

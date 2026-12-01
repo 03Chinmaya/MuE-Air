@@ -55,6 +55,16 @@ object ContentQualityFilter {
         RegexOption.IGNORE_CASE
     )
 
+    fun isAllowedForIndiaRegionFeed(track: Track): Boolean {
+        if (shouldReject(track)) return false
+        if (NON_INDIAN_ARTISTS_REGEX.containsMatchIn(track.artist) ||
+            NON_INDIAN_ARTISTS_REGEX.containsMatchIn(track.title)
+        ) {
+            return false
+        }
+        return true
+    }
+
     fun isIndianOrRegional(track: Track): Boolean {
         if (track.provider == ProviderId.JIOSAAVN) return true
 

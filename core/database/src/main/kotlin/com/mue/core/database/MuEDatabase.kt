@@ -24,9 +24,11 @@ import androidx.room.RoomDatabase
         ImportedPlaylistEntity::class,
         ImportedPlaylistTrackEntity::class,
         FollowedArtistEntity::class,
-        SearchHistoryEntity::class
+        SearchHistoryEntity::class,
+        QuickPicksEntity::class,
+        HomeCacheEntity::class
     ],
-    version = 16,
+    version = 18,
     exportSchema = false
 )
 abstract class MuEDatabase : RoomDatabase() {
@@ -41,4 +43,6 @@ abstract class MuEDatabase : RoomDatabase() {
     abstract fun syncDao(): SyncDao
     abstract fun followedArtistDao(): FollowedArtistDao
     abstract fun searchHistoryDao(): SearchHistoryDao
+    abstract fun quickPicksDao(): QuickPicksDao
+    abstract fun homeCacheDao(): HomeCacheDao
 }

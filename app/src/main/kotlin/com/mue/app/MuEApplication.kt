@@ -20,6 +20,7 @@ class MuEApplication : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         if (BuildConfig.DEBUG) {
+            DebugObservability.init(this)
             Timber.plant(Timber.DebugTree())
         }
         Thread.setDefaultUncaughtExceptionHandler(CrashHandler(this))

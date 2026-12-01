@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -26,7 +27,9 @@ class SearchCoordinator @Inject constructor(
     private val innerTubeXProvider: InnerTubeXProvider,
     private val serverYouTubeProvider: ServerYouTubeProvider,
     private val jioSaavnProvider: JioSaavnProvider,
-    private val jamendoProvider: JamendoProvider
+    private val jamendoProvider: JamendoProvider,
+    private val pipedProvider: PipedProvider? = null,
+    private val invidiousProvider: InvidiousProvider? = null
 ) {
     companion object {
         private const val TAG = "SearchCoordinator"
@@ -39,12 +42,12 @@ class SearchCoordinator @Inject constructor(
         "best songs", "all songs", "audio jukebox"
     )
 
-    private suspend fun executeMetadataLink(linkId: String, query: String): List<Track> {
+    private suspend fun executeMetadataLink(linkId: String, query: String, filter: String? = null): List<Track> {
         return try {
             when (linkId) {
-                "innertubex" -> innerTubeXProvider.search(query)
-                "server-youtubei" -> serverYouTubeProvider.search(query, null, "youtubei")
-                "server-ytmusicapi" -> serverYouTubeProvider.search(query, null, "ytmusicapi")
+                "innertubex" -> innerTubeXProvider.search(query, filter)
+                "server-youtubei" -> serverYouTubeProvider.search(query, filter, "youtubei")
+                "server-ytmusicapi" -> serverYouTubeProvider.search(query, filter, "ytmusicapi")
                 "jiosaavn" -> jioSaavnProvider.queryTracks(query)
                 "jamendo" -> jamendoProvider.search(query)
                 else -> emptyList()
@@ -149,7 +152,14 @@ class SearchCoordinator @Inject constructor(
             .map { it.first }
     }
 
-    fun search(query: String): Flow<List<Track>> = channelFlow {
+    fun getLastDidYouMean(): DidYouMean? = innerTubeXProvider.getLastDidYouMean()
+    fun getLastShowingResultsFor(): ShowingResultsFor? = innerTubeXProvider.getLastShowingResultsFor()
+    fun getLastChips(): List<Chip> = innerTubeXProvider.getLastChips()
+    fun getLastTopResult(): CardShelfHeader? = innerTubeXProvider.getLastTopResult()
+
+    fun search(query: String): Flow<List<Track>> = search(query, null)
+
+    fun search(query: String, filter: String? = null): Flow<List<Track>> = channelFlow {
         if (query.isBlank()) {
             send(emptyList())
             return@channelFlow
@@ -165,58 +175,157 @@ class SearchCoordinator @Inject constructor(
             send(rankAndFilterTracks(localResults, query))
         }
 
-        // 2. Hedged provider chain execution
+        // 2. Multi-source hedged fan-out (InnerTubeX primary, Piped + Invidious parallel, Server hedged at 1200ms)
         try {
             coroutineScope {
+                val searchStartMs = System.currentTimeMillis()
                 val metadataLinks = ProviderChains.metadata.filter { it.enabled && Cap.METADATA in it.caps }
                 val collectedTracks = mutableListOf<Track>()
                 val chainRanks = ConcurrentHashMap<String, Int>()
 
-                val primaryLink = metadataLinks.firstOrNull()
-                val fallbackLinks = metadataLinks.drop(1)
+                val primaryLink = metadataLinks.firstOrNull { it.id == "innertubex" } ?: metadataLinks.firstOrNull()
+                val fallbackLinks = metadataLinks.filter { it.id != primaryLink?.id }
 
                 val primaryDeferred = primaryLink?.let { link ->
                     async {
-                        val res = withTimeoutOrNull(link.budgetMs) { executeMetadataLink(link.id, query) } ?: emptyList()
+                        val res = withTimeoutOrNull(link.budgetMs) {
+                            executeMetadataLink(link.id, query, filter)
+                        } ?: emptyList()
                         res.forEach { chainRanks[it.id] = 0 }
                         res
                     }
                 }
 
-                // Launch hedge timer: after 1200ms, start fallbacks in parallel if primary hasn't returned
-                val fallbackDeferreds = async {
+                // Parallel best-effort sources fire at t=0 alongside primary
+                val pipedDeferred = pipedProvider?.let { piped ->
+                    async {
+                        val res = runCatching {
+                            withTimeoutOrNull(2500L) { piped.search(query, filter) }
+                        }.getOrNull() ?: emptyList()
+                        res.forEach { chainRanks.putIfAbsent(it.id, 2) }
+                        "piped" to res
+                    }
+                }
+
+                val invidiousDeferred = invidiousProvider?.let { inv ->
+                    async {
+                        val res = runCatching {
+                            withTimeoutOrNull(1500L) { inv.search(query, filter) }
+                        }.getOrNull() ?: emptyList()
+                        res.forEach { chainRanks.putIfAbsent(it.id, 3) }
+                        "invidious" to res
+                    }
+                }
+
+                // Launch server hedge timer: after 1200ms, start fallbacks if primary hasn't returned
+                val fallbackJobs = mutableListOf<kotlinx.coroutines.Deferred<List<Track>>>()
+                var hedgeFired = false
+                val serverDeferred = async {
                     if (primaryDeferred != null && !primaryDeferred.isCompleted) {
                         delay(HEDGE_DELAY_MS)
                     }
                     if (primaryDeferred != null && primaryDeferred.isCompleted && primaryDeferred.await().isNotEmpty()) {
-                        // Primary already yielded results; skip heavy fallbacks unless needed for merging
-                        emptyList<Track>()
+                        "server" to emptyList<Track>()
                     } else {
-                        // Start fallbacks in parallel
-                        val defs = fallbackLinks.mapIndexed { idx, link ->
+                        hedgeFired = true
+                        val defs = fallbackLinks.map { link ->
+                            val budget = if (link.id.startsWith("server")) 3500L else link.budgetMs
                             async {
-                                val res = withTimeoutOrNull(link.budgetMs) { executeMetadataLink(link.id, query) } ?: emptyList()
-                                res.forEach { chainRanks[it.id] = idx + 1 }
+                                val res = withTimeoutOrNull(budget) {
+                                    executeMetadataLink(link.id, query, filter)
+                                } ?: emptyList()
+                                res.forEach { chainRanks.putIfAbsent(it.id, 1) }
                                 res
                             }
                         }
-                        defs.flatMap { it.await() }
+                        fallbackJobs.addAll(defs)
+                        "server" to defs.flatMap { it.await() }
                     }
                 }
 
+                var serverCount = 0
+                var pipedCount = 0
+                var invidiousCount = 0
+                var winner = "none"
+
                 val primaryRes = primaryDeferred?.await() ?: emptyList()
-                if (primaryRes.isNotEmpty()) {
+
+                if (primaryRes.isNotEmpty() && !hedgeFired) {
+                    // Fast path: primary succeeded within 1200ms — cancel all extras immediately
                     collectedTracks.addAll(primaryRes)
-                    val currentDeduplicated = TrackDeduplicator.deduplicate(localResults + collectedTracks)
-                    send(rankAndFilterTracks(currentDeduplicated, query, chainRanks))
-                    // Allow late arrivals to merge for 400ms
-                    withTimeoutOrNull(MERGE_WINDOW_MS) {
-                        val lateRes = fallbackDeferreds.await()
-                        collectedTracks.addAll(lateRes)
-                    }
+                    winner = "innertubex"
+                    pipedDeferred?.cancel()
+                    invidiousDeferred?.cancel()
+                    fallbackJobs.forEach { it.cancel() }
+                    serverDeferred.cancel()
                 } else {
-                    val fallbackRes = fallbackDeferreds.await()
-                    collectedTracks.addAll(fallbackRes)
+                    val pendingExtras = listOfNotNull(serverDeferred, pipedDeferred, invidiousDeferred).toMutableList()
+                    var firstNonEmptyExtra: Pair<String, List<Track>>? = null
+
+                    if (primaryRes.isNotEmpty()) {
+                        // Primary succeeded late (> 1200ms): emit primary immediately, then merge first non-empty extra within merge window
+                        collectedTracks.addAll(primaryRes)
+                        winner = "innertubex"
+                        val currentDedup = TrackDeduplicator.deduplicate(localResults + collectedTracks)
+                        send(rankAndFilterTracks(currentDedup, query, chainRanks))
+
+                        val extra = withTimeoutOrNull(MERGE_WINDOW_MS) {
+                            while (pendingExtras.isNotEmpty()) {
+                                val (doneDef, pair) = select<Pair<kotlinx.coroutines.Deferred<Pair<String, List<Track>>>, Pair<String, List<Track>>>> {
+                                    pendingExtras.forEach { d -> d.onAwait { d to it } }
+                                }
+                                pendingExtras.remove(doneDef)
+                                val (src, tracks) = pair
+                                when (src) {
+                                    "server" -> serverCount = tracks.size
+                                    "piped" -> pipedCount = tracks.size
+                                    "invidious" -> invidiousCount = tracks.size
+                                }
+                                if (tracks.isNotEmpty()) return@withTimeoutOrNull (src to tracks)
+                            }
+                            null
+                        }
+                        if (extra != null) {
+                            firstNonEmptyExtra = extra
+                            collectedTracks.addAll(extra.second)
+                            winner = "innertubex+${extra.first}"
+                        }
+                    } else {
+                        // Primary empty or timed out: take the FIRST non-empty extra across server/piped/invidious
+                        while (pendingExtras.isNotEmpty()) {
+                            val (doneDef, pair) = select<Pair<kotlinx.coroutines.Deferred<Pair<String, List<Track>>>, Pair<String, List<Track>>>> {
+                                pendingExtras.forEach { d -> d.onAwait { d to it } }
+                            }
+                            pendingExtras.remove(doneDef)
+                            val (src, tracks) = pair
+                            when (src) {
+                                "server" -> serverCount = tracks.size
+                                "piped" -> pipedCount = tracks.size
+                                "invidious" -> invidiousCount = tracks.size
+                            }
+                            if (tracks.isNotEmpty()) {
+                                firstNonEmptyExtra = src to tracks
+                                collectedTracks.addAll(tracks)
+                                winner = src
+                                break
+                            }
+                        }
+                    }
+
+                    // Cancel any remaining loser jobs
+                    pendingExtras.forEach { it.cancel() }
+                    fallbackJobs.forEach { it.cancel() }
+                    if (firstNonEmptyExtra == null && primaryRes.isEmpty()) {
+                        winner = "none"
+                    }
+                }
+
+                val totalElapsed = System.currentTimeMillis() - searchStartMs
+                runCatching {
+                    Log.d(
+                        TAG,
+                        "src=inner<${primaryRes.size}> server<$serverCount> piped<$pipedCount> invidious<$invidiousCount> winner=$winner elapsed=${totalElapsed}ms"
+                    )
                 }
 
                 val allCombined = TrackDeduplicator.deduplicate(localResults + collectedTracks)
@@ -232,7 +341,7 @@ class SearchCoordinator @Inject constructor(
                 }
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Remote search error for $query", e)
+            runCatching { Log.e(TAG, "Remote search error for $query", e) }
             if (localResults.isEmpty()) {
                 send(emptyList())
             }

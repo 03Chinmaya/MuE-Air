@@ -66,13 +66,7 @@ fun AboutSettingsScreen(
     val releaseChannel by viewModel.releaseChannel.collectAsStateWithLifecycle()
     val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
 
-    val clientVersion = remember(context) {
-        try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0"
-        } catch (_: Exception) {
-            "1.0"
-        }
-    }
+    val clientVersion = BuildConfig.VERSION_NAME
 
     LaunchedEffect(updateCheckState) {
         when (val state = updateCheckState) {
@@ -147,29 +141,16 @@ fun AboutSettingsScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 MuELogo(symbolSize = 96.dp)
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Version ${BuildConfig.VERSION_NAME}",
+                    color = MutedGrey,
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
 
             // Version Information Section
             SettingsSection("APPLICATION VERSION") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text("Client Version", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyLarge)
-                        Text("Android Application Package", color = MutedGrey, style = MaterialTheme.typography.bodySmall)
-                    }
-                    Text(
-                        text = "v$clientVersion",
-                        color = MaterialTheme.colorScheme.onSurface,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

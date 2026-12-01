@@ -19,14 +19,14 @@
     "load-test": "node tests/load/spike.js"
   },
   "dependencies": {
-    "@hono/node-server": "^2.1.3",
+    "@hono/node-server": "^2.1.6",
     "@hono/zod-validator": "^0.9.1",
     "@supabase/supabase-js": "^2.117.2",
     "argon2": "^0.41.1",
     "crypto-js": "^4.2.0",
     "dotenv": "^16.4.7",
     "drizzle-orm": "^0.45.3",
-    "hono": "^4.13.12",
+    "hono": "^4.13.16",
     "jsonwebtoken": "^9.0.2",
     "pino": "^10.4.0",
     "pino-pretty": "^13.2.0",
@@ -47,6 +47,7 @@
     "typescript": "^5.7.2"
   },
   "overrides": {
-    "zod": ">=4.6.7"
+    "zod": ">=4.6.7",
+    "engine.io": ">=6.6.12"
   }
 }

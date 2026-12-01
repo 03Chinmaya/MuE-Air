@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import com.mue.core.lyrics.LyricsRepository
 import com.mue.core.model.PlaybackState
+import com.mue.core.model.TieredQueue
 import com.mue.core.model.Track
 import com.mue.core.player.PlayerController
 import com.mue.core.player.TrackLinkResolver
@@ -38,7 +39,37 @@ class PlayerViewModel @Inject constructor(
     private val libraryDao: LibraryDao
 ) : ViewModel() {
     val state: StateFlow<PlaybackState> = playerController.state
+    val isBuffering: StateFlow<Boolean> = playerController.isBuffering
+    val playbackError: StateFlow<String?> = playerController.playbackError
+    val tieredQueue: StateFlow<TieredQueue> = playerController.tieredQueue
+    val queuePrefetching: StateFlow<Boolean> = playerController.queuePrefetching
     val queue: StateFlow<List<Track>> = playerController.queue
+
+    fun clearPlaybackError() {
+        playerController.clearPlaybackError()
+    }
+
+    fun retryCurrentTrack() {
+        playerController.replayCurrent()
+    }
+
+    fun addToUserQueue(track: Track) {
+        playerController.addToUserQueue(track)
+    }
+
+    fun playNextInUserQueue(track: Track) {
+        playerController.playNextInUserQueue(track)
+    }
+
+    fun jumpToTierItem(tier: TieredQueue.Tier, index: Int) {
+        playerController.jumpToTierItem(tier, index)
+    }
+
+    fun removeUserQueueItem(index: Int): Track? = playerController.removeUserQueueItem(index)
+
+    fun restoreUserQueueItem(track: Track, index: Int) {
+        playerController.restoreUserQueueItem(track, index)
+    }
     val audioRoute: StateFlow<String> = playerController.audioRoute
     val playingFrom: StateFlow<String> = playerController.playingFrom
     val sleepTimerMinutes: StateFlow<Int?> = playerController.sleepTimerMinutes

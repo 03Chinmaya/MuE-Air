@@ -1,0 +1,42 @@
+{
+  "chipCloudRenderer": {
+    "chips": [
+      {
+        "chipCloudChipRenderer": {
+          "text": { "runs": [{ "text": "Songs" }] },
+          "isSelected": true,
+          "navigationEndpoint": {
+            "searchEndpoint": { "params": "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D" }
+          }
+        }
+      },
+      {
+        "chipCloudChipRenderer": {
+          "text": { "runs": [{ "text": "Empty" }] },
+          "isSelected": false,
+          "navigationEndpoint": {
+            "searchEndpoint": { "params": "" }
+          }
+        }
+      },
+      {
+        "chipCloudChipRenderer": {
+          "text": { "runs": [{ "text": "Albums" }] },
+          "isSelected": false,
+          "navigationEndpoint": {
+            "searchEndpoint": { "params": "EgWKAQIYAWoKEAkQChAFEAMQBA%3D%3D" }
+          }
+        }
+      },
+      {
+        "chipCloudChipRenderer": {
+          "text": { "runs": [{ "text": "Artists" }] },
+          "isSelected": false,
+          "navigationEndpoint": {
+            "searchEndpoint": { "params": "EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D" }
+          }
+        }
+      }
+    ]
+  }
+}

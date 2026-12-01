@@ -11,9 +11,10 @@ import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.PrimitiveKind
@@ -31,6 +32,7 @@ import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import javax.inject.Inject
+import javax.inject.Named
 import javax.inject.Singleton
 
 object ServerSafeIntSerializer : KSerializer<Int?> {
@@ -81,10 +83,16 @@ data class YtmTrackDto(
     val language: String? = null,
     val videoType: String? = null,
     val artistChannelId: String? = null,
-    val albumId: String? = null
+    val albumId: String? = null,
+    val jiosaavnTrackId: String? = null
 ) {
     fun toTrack(): Track {
-        val resolvedId = id ?: videoId ?: java.util.UUID.randomUUID().toString()
+        val isJioSaavn = provider.equals("jiosaavn", ignoreCase = true)
+        val resolvedId = if (isJioSaavn) {
+            jiosaavnTrackId ?: id ?: videoId ?: java.util.UUID.randomUUID().toString()
+        } else {
+            id ?: videoId ?: jiosaavnTrackId ?: java.util.UUID.randomUUID().toString()
+        }
         val resolvedTitle = title ?: name ?: "Unknown"
         val cleaned = artists.filter { it.isNotBlank() && it != "Unknown Artist" }
         val resolvedArtist = when {
@@ -94,6 +102,9 @@ data class YtmTrackDto(
         }
         val resolvedArtwork = artworkUrl ?: thumbnail
         val resolvedDuration = durationMs ?: (duration?.let { it * 1000 } ?: 0L)
+        val resolvedProvider = if (isJioSaavn) ProviderId.JIOSAAVN else ProviderId.YOUTUBE_MUSIC
+        // Preserve nullable youtubeVideoId on JioSaavn-primary tracks so playback resolves JioSaavn first.
+        val resolvedYoutubeVideoId = if (isJioSaavn) videoId else (videoId ?: resolvedId)
         return Track(
             id = resolvedId,
             title = resolvedTitle,
@@ -101,8 +112,8 @@ data class YtmTrackDto(
             album = album ?: "",
             artworkUrl = resolvedArtwork,
             durationMs = resolvedDuration,
-            provider = ProviderId.YOUTUBE_MUSIC,
-            youtubeVideoId = videoId ?: resolvedId,
+            provider = resolvedProvider,
+            youtubeVideoId = resolvedYoutubeVideoId,
             year = year,
             language = language,
             videoType = videoType,
@@ -225,7 +236,7 @@ data class YtmSearchResponse(
  */
 @Singleton
 class ServerYouTubeProvider @Inject constructor(
-    private val httpClient: HttpClient
+    @Named("fast") private val httpClient: HttpClient
 ) : MusicProvider {
     override val providerId: ProviderId = ProviderId.YOUTUBE_MUSIC
     private val json = Json { ignoreUnknownKeys = true; isLenient = true; explicitNulls = false }
@@ -260,19 +271,37 @@ class ServerYouTubeProvider @Inject constructor(
             }
         }
 
-        val candidates = NetworkConfig.candidateBaseUrls
-        val deferreds = candidates.map { baseUrl ->
-            async(Dispatchers.IO) {
-                runCatching {
-                    val body = fetchJson("${baseUrl.trimEnd('/')}$normalizedPath")
-                    resolvedBaseUrl = baseUrl
-                    NetworkConfig.setDebugBaseUrl(baseUrl)
-                    body
+        val candidates = if (com.mue.core.network.BuildConfig.DEBUG) {
+            listOf("http://10.0.2.2:4000", "http://10.0.2.2:3000")
+        } else {
+            NetworkConfig.candidateBaseUrls
+        }
+
+        val results = Channel<Result<Pair<String, String>>>(candidates.size)
+        val jobs = candidates.map { baseUrl ->
+            launch(Dispatchers.IO) {
+                val res = runCatching {
+                    withTimeout(3000L) {
+                        baseUrl to fetchJson("${baseUrl.trimEnd('/')}$normalizedPath")
+                    }
                 }
+                results.trySend(res)
             }
         }
-        deferreds.awaitAll().firstOrNull { it.isSuccess }?.getOrThrow()
-            ?: throw IOException("All candidate base URLs failed for $path")
+
+        var lastError: Throwable? = null
+        for (i in candidates.indices) {
+            val res = results.receive()
+            if (res.isSuccess) {
+                val (winningBase, body) = res.getOrThrow()
+                resolvedBaseUrl = winningBase
+                NetworkConfig.setDebugBaseUrl(winningBase)
+                jobs.forEach { it.cancel() }
+                return@coroutineScope body
+            }
+            lastError = res.exceptionOrNull()
+        }
+        throw (lastError as? IOException) ?: IOException("All candidate base URLs failed for $path", lastError)
     }
 
     override suspend fun search(query: String): List<Track> {
@@ -359,8 +388,9 @@ class ServerYouTubeProvider @Inject constructor(
     }
 
     suspend fun getPlaybackSource(track: Track, quality: String): PlaybackSource? {
-        val videoId = track.youtubeVideoId ?: track.id
-        if (videoId.isBlank()) return null
+        val videoId = track.youtubeVideoId
+            ?: if (track.provider == ProviderId.YOUTUBE_MUSIC) track.id else null
+        if (videoId.isNullOrBlank()) return null
         val qualityQuery = when (quality.lowercase()) {
             "low" -> "?quality=low"
             "high" -> "?quality=high"

@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.request.allowHardware
 import coil3.request.crossfade
 
 /**
@@ -63,8 +64,9 @@ fun MediaCard(
             AsyncImage(
                 model = ImageRequest.Builder(LocalContext.current)
                     .data(artworkUrl)
-                    .size(300)
-                    .crossfade(true)
+                    .size(264, 264)
+                    .allowHardware(true)
+                    .crossfade(false)
                     .build(),
                 contentDescription = title,
                 contentScale = ContentScale.Crop,

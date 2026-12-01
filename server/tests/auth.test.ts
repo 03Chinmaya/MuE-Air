@@ -7,7 +7,7 @@ import { closeConnections } from '../src/db/connection.js';
 import { DUMMY_HASH, verifyCredential } from '../src/services/authService.js';
 import { __setMockEmailHandler, __getSentEmails, __clearSentEmails } from '../src/services/emailService.js';
 
-describe('Auth Routes, Rotation & Constant-Time Security Tests', () => {
+describe('Auth Routes, Rotation & Constant-Time Security Tests', { skip: !process.env.SUPABASE_URL }, () => {
   const timestamp = Math.floor(Math.random() * 9000 + 1000);
   const testUser = {
     username: `u_auth_${timestamp}`,
@@ -62,11 +62,11 @@ describe('Auth Routes, Rotation & Constant-Time Security Tests', () => {
     } catch {}
   });
 
-  it('GET /health returns 200 with status ok', async () => {
+  it('GET /health returns 200 with ok true', async () => {
     const res = await app.fetch(new Request('http://localhost:4000/health'));
     assert.strictEqual(res.status, 200);
     const data = await res.json() as any;
-    assert.strictEqual(data.status, 'ok');
+    assert.strictEqual(data.ok, true);
   });
 
   it('GET /api/auth/check-username verifies availability for unused and invalid usernames', async () => {

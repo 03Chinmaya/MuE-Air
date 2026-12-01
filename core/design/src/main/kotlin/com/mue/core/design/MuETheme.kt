@@ -4,7 +4,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -81,6 +85,40 @@ private val LightColorScheme = androidx.compose.material3.lightColorScheme(
     outline = Color(0xFFD1D1D6)
 )
 
+private val AuroraDarkColorScheme = darkColorScheme(
+    primary = Color(0xFF14B8A6),
+    onPrimary = Color(0xFF000000),
+    secondary = Color(0xFFA855F7),
+    onSecondary = Color(0xFFFFFFFF),
+    tertiary = Color(0xFFFB7185),
+    onTertiary = Color(0xFF000000),
+    background = Color(0xFF0F0F12),
+    onBackground = Color(0xFFF5F5F7),
+    surface = Color(0xFF16161B),
+    onSurface = Color(0xFFEDEDED),
+    surfaceVariant = Color(0xFF1E1E24),
+    onSurfaceVariant = Color(0xFFA1A1AA),
+    outline = Color(0xFF2A2A30),
+    error = Color(0xFFFF6B6B)
+)
+
+private val AuroraLightColorScheme = androidx.compose.material3.lightColorScheme(
+    primary = Color(0xFF0EA5A3),
+    onPrimary = Color(0xFFFFFFFF),
+    secondary = Color(0xFF7C3AED),
+    onSecondary = Color(0xFFFFFFFF),
+    tertiary = Color(0xFFF43F5E),
+    onTertiary = Color(0xFFFFFFFF),
+    background = Color(0xFFF8F6F2),
+    onBackground = Color(0xFF0B0B0F),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF1A1A1E),
+    surfaceVariant = Color(0xFFF1EEF0),
+    onSurfaceVariant = Color(0xFF52525B),
+    outline = Color(0xFFD6D2CF),
+    error = Color(0xFFDC2626)
+)
+
 @Composable
 fun MuETheme(
     darkTheme: Boolean = true,
@@ -88,9 +126,22 @@ fun MuETheme(
     content: @Composable () -> Unit
 ) {
     val colorScheme = when {
+        theme == "Aurora Dark" -> AuroraDarkColorScheme
+        theme == "Aurora Light" -> AuroraLightColorScheme
         !darkTheme || theme == "Light Mode" || theme == "Light" -> LightColorScheme
         theme == "Slate" -> SlateColorScheme
         else -> DarkColorScheme
+    }
+    val highPerformance = LocalHighPerformanceMode.current
+    val appContext = LocalContext.current
+    val isDebuggable = (appContext.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+    if (isDebuggable) {
+        LaunchedEffect(highPerformance) {
+            android.util.Log.d(
+                "MuETheme",
+                "HIGH_PERFORMANCE=$highPerformance sdk=${android.os.Build.VERSION.SDK_INT}"
+            )
+        }
     }
     MaterialTheme(
         colorScheme = colorScheme,
@@ -98,3 +149,30 @@ fun MuETheme(
         content = content
     )
 }
+
+// Phase 10.11.2: Oppo-tinted opaque-ish chrome surface tokens (API 26+ safe, no bleed-through)
+val chromeSurface: Color = lerp(LightColorScheme.surfaceVariant, LightColorScheme.primary, 0.08f)
+val chromeSurfaceDark: Color = lerp(DarkColorScheme.surface, DarkColorScheme.primary, 0.06f)
+val chromeBorder: Color = LightColorScheme.onSurface.copy(alpha = 0.08f)
+val chromeBorderDark: Color = DarkColorScheme.onSurface.copy(alpha = 0.12f)
+val chromeShadow: Color = Color.Black.copy(alpha = 0.10f)
+val chromeShadowDark: Color = Color.Black.copy(alpha = 0.30f)
+
+@Composable
+fun chromeSurfaceColor(
+    isLight: Boolean = MaterialTheme.colorScheme.background.luminance() > 0.5f
+): Color = if (isLight) {
+    chromeSurface
+} else {
+    lerp(MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.primary, 0.06f)
+}
+
+@Composable
+fun chromeBorderColor(
+    isLight: Boolean = MaterialTheme.colorScheme.background.luminance() > 0.5f
+): Color = if (isLight) chromeBorder else chromeBorderDark
+
+@Composable
+fun chromeShadowColor(
+    isLight: Boolean = MaterialTheme.colorScheme.background.luminance() > 0.5f
+): Color = if (isLight) chromeShadow else chromeShadowDark

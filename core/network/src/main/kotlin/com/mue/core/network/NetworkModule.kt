@@ -5,6 +5,7 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import io.ktor.client.HttpClient
+import javax.inject.Named
 import javax.inject.Singleton
 
 @Module
@@ -12,7 +13,17 @@ import javax.inject.Singleton
 object NetworkModule {
     @Provides
     @Singleton
-    fun provideHttpClient(factory: HttpClientFactory): HttpClient = factory.create()
+    @Named("default")
+    fun provideDefaultHttpClient(factory: HttpClientFactory): HttpClient = factory.createDefault()
+
+    @Provides
+    @Singleton
+    @Named("fast")
+    fun provideFastHttpClient(factory: HttpClientFactory): HttpClient = factory.createFast()
+
+    @Provides
+    @Singleton
+    fun provideHttpClient(@Named("default") defaultClient: HttpClient): HttpClient = defaultClient
 
     @Provides
     @Singleton

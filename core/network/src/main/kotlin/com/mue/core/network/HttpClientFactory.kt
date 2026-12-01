@@ -8,8 +8,11 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -25,6 +28,23 @@ class HttpClientFactory @Inject constructor(
     @ApplicationContext private val appContext: Context? = null
 ) {
     constructor() : this(null, null, null)
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile private var cachedDeviceId: String? = null
+    @Volatile private var cachedGuestId: String? = null
+    @Volatile private var cachedIsGuest: Boolean = false
+
+    init {
+        settingsDataStore?.let { ds ->
+            appScope.launch {
+                runCatching { ds.getOrGenerateDeviceId() }.onSuccess { cachedDeviceId = it }
+            }
+            appScope.launch { ds.deviceIdFlow.collect { cachedDeviceId = it } }
+            appScope.launch { ds.guestIdFlow.collect { cachedGuestId = it } }
+            appScope.launch { ds.isGuestFlow.collect { cachedIsGuest = it } }
+        }
+    }
 
     private val cache: okhttp3.Cache? by lazy {
         appContext?.let {
@@ -45,27 +65,57 @@ class HttpClientFactory @Inject constructor(
             .build()
     }
 
-    fun create(): HttpClient = HttpClient(OkHttp) {
+    fun create(): HttpClient = createDefault()
+
+    fun createDefault(): HttpClient = createClient(
+        connectTimeoutMs = 4000L,
+        readTimeoutMs = 12000L,
+        callTimeoutMs = 15000L,
+        withFastRetry = false
+    )
+
+    fun createFast(): HttpClient = createClient(
+        connectTimeoutMs = 2000L,
+        readTimeoutMs = 5000L,
+        callTimeoutMs = 8000L,
+        withFastRetry = true
+    )
+
+    private fun createClient(
+        connectTimeoutMs: Long,
+        readTimeoutMs: Long,
+        callTimeoutMs: Long,
+        withFastRetry: Boolean
+    ): HttpClient = HttpClient(OkHttp) {
         engine {
             config {
                 cache?.let { cache(it) }
                 dns(ReliableDns)
-                connectTimeout(4000, TimeUnit.MILLISECONDS)
-                readTimeout(12000, TimeUnit.MILLISECONDS)
-                callTimeout(15000, TimeUnit.MILLISECONDS)
+                connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
+                readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
+                callTimeout(callTimeoutMs, TimeUnit.MILLISECONDS)
                 addNetworkInterceptor { chain ->
                     val req = chain.request()
                     val res = chain.proceed(req)
                     val path = req.url.encodedPath
-                    val isCacheable = req.method.equals("GET", ignoreCase = true) && (
-                        path.startsWith("/api/playlists") ||
-                            path.startsWith("/api/home") ||
-                            path.startsWith("/api/artists") ||
-                            path.startsWith("/api/search")
-                        )
-                    if (isCacheable && res.isSuccessful) {
+                    val isYoutubeCacheable = path.startsWith("/api/youtube/search") ||
+                        path.startsWith("/api/youtube/new-releases") ||
+                        path.startsWith("/api/youtube/albums") ||
+                        path.startsWith("/api/youtube/trending") ||
+                        path.startsWith("/api/youtube/community")
+                    val isLegacyCacheable = path.startsWith("/api/playlists") ||
+                        path.startsWith("/api/home") ||
+                        path.startsWith("/api/artists") ||
+                        path.startsWith("/api/search")
+                    if (req.method.equals("GET", ignoreCase = true) && res.isSuccessful && (isYoutubeCacheable || isLegacyCacheable)) {
+                        val cacheControl = if (isYoutubeCacheable) {
+                            "max-age=300, stale-while-revalidate=3600"
+                        } else {
+                            "max-age=900, stale-while-revalidate=86400"
+                        }
                         res.newBuilder()
-                            .header("Cache-Control", "max-age=900, stale-while-revalidate=86400")
+                            .removeHeader("Pragma")
+                            .header("Cache-Control", cacheControl)
                             .build()
                     } else {
                         res
@@ -75,23 +125,34 @@ class HttpClientFactory @Inject constructor(
                     val original = chain.request()
                     val isLoopback = BuildConfig.DEBUG && (original.url.host == "10.0.2.2" || original.url.host == "localhost" || original.url.host == "127.0.0.1")
                     val activeChain = if (isLoopback) {
-                        chain.withConnectTimeout(200, TimeUnit.MILLISECONDS)
+                        chain.withConnectTimeout(1000, TimeUnit.MILLISECONDS)
                     } else {
-                        chain.withConnectTimeout(4000, TimeUnit.MILLISECONDS)
+                        chain.withConnectTimeout(connectTimeoutMs.toInt(), TimeUnit.MILLISECONDS)
                     }
                     val urlPath = original.url.encodedPath
+                    val requestHost = original.url.host
+                    val activeBackendHost = runCatching { java.net.URI(NetworkConfig.baseUrl).host }.getOrNull()
+                    val isBackendHost = requestHost == "10.0.2.2" ||
+                        requestHost == "localhost" ||
+                        requestHost == "127.0.0.1" ||
+                        requestHost == activeBackendHost ||
+                        requestHost.endsWith(".onrender.com")
+
+                    if (!isBackendHost) {
+                        return@addInterceptor activeChain.proceed(original)
+                    }
 
                     val builder = original.newBuilder()
 
-                    // 1. Device ID
-                    val deviceId = settingsDataStore?.let { runBlocking { it.deviceIdFlow.first() } }
+                    // 1. Device ID (non-blocking cache read)
+                    val deviceId = cachedDeviceId
                     if (!deviceId.isNullOrBlank()) {
                         builder.header("X-Device-Id", deviceId)
                     }
 
-                    // 2. Guest ID on signup/login
+                    // 2. Guest ID on signup/login (non-blocking cache read)
                     if (urlPath.endsWith("/api/auth/signup") || urlPath.endsWith("/api/auth/login")) {
-                        val guestId = settingsDataStore?.let { runBlocking { it.guestIdFlow.first() } }
+                        val guestId = cachedGuestId
                         if (!guestId.isNullOrBlank()) {
                             builder.header("X-Guest-Id", guestId)
                         }
@@ -142,10 +203,13 @@ class HttpClientFactory @Inject constructor(
                             }
 
                             // If refresh failed or was absent:
-                            val isGuest = runBlocking { settingsDataStore.isGuestFlow.first() }
+                            val isGuest = cachedIsGuest
                             if (isGuest) {
                                 try {
-                                    val devId = runBlocking { settingsDataStore.getOrGenerateDeviceId() }
+                                    val devId = cachedDeviceId ?: java.util.UUID.randomUUID().toString().also { generated ->
+                                        cachedDeviceId = generated
+                                        appScope.launch { settingsDataStore.setDeviceId(generated) }
+                                    }
                                     val setupJson = """{"deviceId":"$devId","deviceName":"${android.os.Build.MODEL}","platform":"android"}"""
                                     val setupReq = okhttp3.Request.Builder()
                                         .url(NetworkConfig.url("/api/auth/guest-setup"))
@@ -162,7 +226,9 @@ class HttpClientFactory @Inject constructor(
                                             secureStore.saveGuestToken(newAccess)
                                             if (!newRefresh.isNullOrBlank()) secureStore.saveRefreshToken(newRefresh)
                                             if (!newUserId.isNullOrBlank()) {
-                                                runBlocking {
+                                                cachedGuestId = newUserId
+                                                cachedIsGuest = true
+                                                appScope.launch {
                                                     settingsDataStore.setUserId(newUserId)
                                                     settingsDataStore.setGuestId(newUserId)
                                                     settingsDataStore.setIsGuest(true)
@@ -181,12 +247,15 @@ class HttpClientFactory @Inject constructor(
                             } else {
                                 secureStore.clearAccessToken()
                                 secureStore.clearRefreshToken()
-                                runBlocking { settingsDataStore.setUserId(null) }
+                                appScope.launch { settingsDataStore.setUserId(null) }
                             }
                         }
                     }
 
                     response
+                }
+                if (withFastRetry) {
+                    addInterceptor(RetryInterceptor())
                 }
             }
         }

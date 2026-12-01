@@ -3,7 +3,18 @@
     <base-config cleartextTrafficPermitted="false" />
     <domain-config cleartextTrafficPermitted="false">
         <domain includeSubdomains="false">mue-air-api.onrender.com</domain>
-        <!-- TODO(NEEDS-HUMAN): Add <pin-set expiration="2027-12-31"> with primary + backup SPKI SHA-256 pins for mue-air-api.onrender.com once backup pin is provisioned; fail-open until then -->
+        <!-- TODO(NEEDS-HUMAN): Add <pin-set> for mue-air-api.onrender.com (fail-open until then).
+             Primary pin: <sha256-spki>
+             Backup pin:  <sha256-spki>
+             Generate via:
+               openssl s_client -connect mue-air-api.onrender.com:443 \
+                 -servername mue-air-api.onrender.com </dev/null | \
+                 openssl x509 -pubkey -noout | \
+                 openssl pkey -pubin -outform DER | \
+                 openssl dgst -sha256 -binary | \
+                 openssl enc -base64
+             Set expiration to 12-18 months from issuance. Do NOT ship without both pins.
+        -->
     </domain-config>
     <debug-overrides>
         <trust-anchors>

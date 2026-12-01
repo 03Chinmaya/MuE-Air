@@ -19,7 +19,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -49,6 +51,7 @@ fun MiniPlayer(
     title: String,
     artist: String,
     isPlaying: Boolean,
+    isBuffering: Boolean = false,
     positionMs: Long = 0L,
     durationMs: Long = 0L,
     onPlayPause: () -> Unit,
@@ -147,23 +150,41 @@ fun MiniPlayer(
                         }
                     )
             ) {
-                Text(title, color = PureWhite, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-                Text(artist, color = PureWhite.copy(alpha = 0.6f), style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                Text(
+                    title,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1
+                )
+                Text(
+                    artist,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1
+                )
             }
 
             IconButton(onClick = onPlayPause) {
-                Icon(
-                    if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = if (isPlaying) "Pause" else "Play",
-                    tint = PureWhite
-                )
+                if (isBuffering) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(24.dp),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Icon(
+                        if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
             }
 
             IconButton(onClick = onNext) {
                 Icon(
                     Icons.Default.SkipNext,
                     contentDescription = "Next",
-                    tint = PureWhite
+                    tint = MaterialTheme.colorScheme.onSurface
                 )
             }
         }
@@ -174,13 +195,13 @@ fun MiniPlayer(
                 .fillMaxWidth()
                 .height(2.dp)
                 .align(Alignment.BottomStart)
-                .background(PureWhite.copy(alpha = 0.15f))
+                .background(MaterialTheme.colorScheme.surface)
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(fraction = progress)
                     .height(2.dp)
-                    .background(PureWhite)
+                    .background(MaterialTheme.colorScheme.primary)
             )
         }
     }

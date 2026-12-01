@@ -107,7 +107,7 @@ class ProviderChainExecutorTest {
 
         val playbackOrder = ProviderChains.playback.map { it.id }
         assertEquals(
-            listOf("downloaded", "jamendo", "jiosaavn", "innertubex", "innertune", "server-youtubei", "server-ytmusicapi", "local"),
+            listOf("downloaded", "jiosaavn", "innertubex", "innertune", "server-youtubei", "server-ytmusicapi", "jamendo", "local"),
             playbackOrder
         )
     }

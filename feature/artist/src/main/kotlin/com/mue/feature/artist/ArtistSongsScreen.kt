@@ -19,17 +19,24 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -268,6 +275,40 @@ fun ArtistSongsScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MutedGrey
                                 )
+
+                                var menuExpanded by remember { mutableStateOf(false) }
+                                Box {
+                                    IconButton(
+                                        onClick = { menuExpanded = true },
+                                        modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreVert,
+                                            contentDescription = "More options",
+                                            tint = MutedGrey
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = menuExpanded,
+                                        onDismissRequest = { menuExpanded = false },
+                                        containerColor = Color(0xFF1C1C1E)
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Play next", color = PureWhite) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                viewModel.playNextInUserQueue(track)
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Add to queue", color = PureWhite) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                viewModel.addToUserQueue(track)
+                                            }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

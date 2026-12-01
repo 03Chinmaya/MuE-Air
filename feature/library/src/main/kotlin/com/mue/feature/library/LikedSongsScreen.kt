@@ -1,7 +1,5 @@
 package com.mue.feature.library
 
-import androidx.compose.ui.draw.alpha
-import com.mue.core.design.MuELogoWhite
 import com.mue.core.design.LayoutTokens
 
 import androidx.compose.foundation.background
@@ -165,11 +163,6 @@ fun LikedSongsScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    MuELogoWhite(
-                        size = 72.dp,
-                        modifier = Modifier.alpha(0.25f)
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
                     Text(
                         text = "No Liked Songs Yet",
                         style = MaterialTheme.typography.titleMedium,

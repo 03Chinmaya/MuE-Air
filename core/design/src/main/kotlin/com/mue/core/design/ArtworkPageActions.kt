@@ -19,6 +19,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -110,21 +112,40 @@ fun FloatingHeaderPill(
     onSettingsClick: () -> Unit,
     onProfileClick: () -> Unit,
     modifier: Modifier = Modifier,
+    frostedEnabled: Boolean = false,
+    hazeState: HazeState? = LocalHazeState.current,
     contentDescriptionSettings: String = "Settings",
     contentDescriptionProfile: String = "Profile",
 ) {
     val haptics = LocalHapticFeedback.current
     val pillShape = RoundedCornerShape(percent = 50)
-    val hazeState = LocalHazeState.current
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val chromeBg = chromeSurfaceColor(isLight)
+    val chromeRim = chromeBorderColor(isLight)
+    val chromeElevShadow = chromeShadowColor(isLight)
 
     Box(
         modifier = modifier
             .height(48.dp)
-            .liquidGlass(hazeState = hazeState, shape = pillShape, tintAlpha = 0.08f)
-            .padding(horizontal = 4.dp),
+            .shadow(
+                elevation = 6.dp,
+                shape = pillShape,
+                ambientColor = chromeElevShadow,
+                spotColor = chromeElevShadow
+            )
+            .clip(pillShape)
+            .background(chromeBg)
+            .border(1.dp, chromeRim, pillShape),
         contentAlignment = Alignment.Center
     ) {
+        FrostedOverlay(
+            enabled = frostedEnabled && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S,
+            shape = pillShape,
+            modifier = Modifier.matchParentSize(),
+            hazeState = hazeState
+        )
         Row(
+            modifier = Modifier.padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
@@ -133,7 +154,10 @@ fun FloatingHeaderPill(
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onSettingsClick()
                 },
-                modifier = Modifier.size(48.dp)
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .specularPress(shape = CircleShape, enabled = true, intensity = 1.0f)
             ) {
                 Icon(
                     imageVector = SfIcons.Settings,
@@ -147,7 +171,10 @@ fun FloatingHeaderPill(
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onProfileClick()
                 },
-                modifier = Modifier.size(48.dp)
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .specularPress(shape = CircleShape, enabled = true, intensity = 1.0f)
             ) {
                 Icon(
                     imageVector = SfIcons.Person,

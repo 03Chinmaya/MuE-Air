@@ -64,10 +64,13 @@ fun GlassSettingsRow(
     trailingText: String? = null,
     onClick: () -> Unit = {}
 ) {
+    val rowShape = RoundedCornerShape(12.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(rowShape)
             .applePressEffect()
+            .specularPress(shape = rowShape, enabled = true, intensity = 0.7f)
             .clickable { onClick() }
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -114,9 +117,12 @@ fun GlassSwitchRow(
     onCheckedChange: (Boolean) -> Unit,
     enabled: Boolean = true
 ) {
+    val rowShape = RoundedCornerShape(12.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(rowShape)
+            .specularPress(shape = rowShape, enabled = enabled, intensity = 0.7f)
             .padding(horizontal = 16.dp, vertical = 12.dp)
             .then(if (!enabled) Modifier.alpha(0.4f) else Modifier),
         verticalAlignment = Alignment.CenterVertically

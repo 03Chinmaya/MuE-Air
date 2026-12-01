@@ -1,0 +1,32 @@
+{
+  "musicTwoRowItemRenderer": {
+    "title": {
+      "runs": [
+        { "text": "Abbey Road" }
+      ]
+    },
+    "subtitle": {
+      "runs": [
+        { "text": "The Beatles" },
+        { "text": " · " },
+        { "text": "1969" }
+      ]
+    },
+    "thumbnailRenderer": {
+      "musicThumbnailRenderer": {
+        "thumbnail": {
+          "thumbnails": [
+            { "url": "https://x/1.jpg", "width": 120 },
+            { "url": "https://x/2.jpg", "width": 544 }
+          ]
+        }
+      }
+    },
+    "navigationEndpoint": {
+      "browseEndpoint": {
+        "browseId": "MPREb_xxx",
+        "pageType": "MUSIC_PAGE_TYPE_ALBUM"
+      }
+    }
+  }
+}

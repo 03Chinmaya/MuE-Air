@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -34,9 +35,6 @@ import kotlin.math.roundToInt
 
 private val TrackShape = RoundedCornerShape(percent = 50)
 private val PillShape = RoundedCornerShape(percent = 50)
-
-private val TrackColor = Color(0xFF1C1C1E)
-private val PillColor = Color.White.copy(alpha = 0.16f)
 
 private val TrackPadding = 3.dp
 private val LabelHorizontalPadding = 16.dp
@@ -54,12 +52,19 @@ fun PillSegmentedControl(
     val density = LocalDensity.current
     val textStyle = MaterialTheme.typography.labelLarge
     val measurer = rememberTextMeasurer()
+    val isLightTheme = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val trackColor = MaterialTheme.colorScheme.surfaceVariant
+    val pillColor = if (isLightTheme) {
+        MaterialTheme.colorScheme.surface
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
+    }
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .clip(TrackShape)
-            .background(TrackColor)
+            .background(trackColor)
     ) {
         val insetPx = with(density) { TrackPadding.toPx() }
         val labelPaddingPx = with(density) { LabelHorizontalPadding.toPx() }
@@ -135,7 +140,7 @@ fun PillSegmentedControl(
                             }
                         }
                         .clip(PillShape)
-                        .background(PillColor)
+                        .background(pillColor)
                 )
 
                 // Option labels
@@ -151,6 +156,7 @@ fun PillSegmentedControl(
                             }
                             .width(with(density) { widths[index].toDp() })
                             .clip(PillShape)
+                            .specularPress(shape = PillShape, enabled = true, intensity = 0.9f)
                             .clickable { onSelect(index) }
                             .padding(vertical = LabelVerticalPadding),
                         contentAlignment = Alignment.Center
@@ -158,7 +164,7 @@ fun PillSegmentedControl(
                         Text(
                             text = label,
                             style = textStyle,
-                            color = if (isSelected) PureWhite else MutedGrey,
+                            color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1,
                             softWrap = false

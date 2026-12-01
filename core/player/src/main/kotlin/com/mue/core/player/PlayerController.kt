@@ -7,6 +7,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -26,25 +27,32 @@ import com.mue.core.database.LibraryDao
 import com.mue.core.database.PlaybackHistoryEntity
 import com.mue.core.database.SongDao
 import com.mue.core.datastore.SettingsDataStore
+import com.mue.core.model.MAX_QUEUE_SIZE
 import com.mue.core.model.PlaybackState
 import com.mue.core.model.PlaybackRepeatMode
 import com.mue.core.model.ProviderId
 import com.mue.core.model.QueueTier
 import com.mue.core.model.TieredQueue
+import com.mue.core.model.TieredQueueSnapshot
 import com.mue.core.model.Track
+import com.mue.core.model.toSnapshot
 import com.mue.core.providers.JioSaavnProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -60,7 +68,8 @@ class PlayerController @Inject constructor(
     private val libraryDao: LibraryDao,
     private val settingsDataStore: SettingsDataStore,
     private val queueRecommendationEngine: QueueRecommendationEngine,
-    private val streamUrlResolver: StreamUrlResolver
+    private val streamUrlResolver: StreamUrlResolver,
+    private val trackMatcher: TrackMatcher
 ) {
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
@@ -91,6 +100,11 @@ class PlayerController @Inject constructor(
 
     private val _playbackError = MutableStateFlow<String?>(null)
     val playbackError: StateFlow<String?> = _playbackError.asStateFlow()
+
+    private val _queuePrefetching = MutableStateFlow(false)
+    val queuePrefetching: StateFlow<Boolean> = _queuePrefetching.asStateFlow()
+
+    private val resolvedVideoIds = ConcurrentHashMap<String, String>()
 
     fun clearPlaybackError() {
         _playbackError.value = null
@@ -131,7 +145,9 @@ class PlayerController @Inject constructor(
             TieredQueue.Tier.CONTEXT -> contextIndex
             TieredQueue.Tier.AUTOPLAY -> autoIndex
         }
+        if (tq.currentTier == newTier && tq.currentIndex == newIndex) return
         _tieredQueue.value = tq.copy(currentTier = newTier, currentIndex = newIndex)
+        schedulePersist()
     }
 
     fun playNextInUserQueue(track: Track) {
@@ -139,6 +155,7 @@ class PlayerController @Inject constructor(
         val updatedUser = listOf(track) + tq.user.items.filter { it.id != track.id }
         _tieredQueue.value = tq.copy(user = QueueTier.User(updatedUser))
         syncFlatQueueFromTiered()
+        schedulePersist()
     }
 
     fun addToUserQueue(track: Track) {
@@ -146,6 +163,7 @@ class PlayerController @Inject constructor(
         val updatedUser = tq.user.items.filter { it.id != track.id } + track
         _tieredQueue.value = tq.copy(user = QueueTier.User(updatedUser))
         syncFlatQueueFromTiered()
+        schedulePersist()
     }
 
     fun removeUserQueueItem(index: Int): Track? {
@@ -155,6 +173,7 @@ class PlayerController @Inject constructor(
         val removed = items.removeAt(index)
         _tieredQueue.value = tq.copy(user = QueueTier.User(items))
         syncFlatQueueFromTiered()
+        schedulePersist()
         return removed
     }
 
@@ -165,6 +184,7 @@ class PlayerController @Inject constructor(
         items.add(safeIdx, track)
         _tieredQueue.value = tq.copy(user = QueueTier.User(items))
         syncFlatQueueFromTiered()
+        schedulePersist()
     }
 
     fun jumpToTierItem(tier: TieredQueue.Tier, index: Int) {
@@ -174,6 +194,7 @@ class PlayerController @Inject constructor(
                 val track = tq.context.items.getOrNull(index) ?: return
                 _tieredQueue.value = tq.copy(currentTier = TieredQueue.Tier.CONTEXT, currentIndex = index)
                 syncFlatQueueFromTiered()
+                schedulePersist()
                 playTrack(track, preserveTieredQueue = true)
             }
             TieredQueue.Tier.USER -> {
@@ -185,6 +206,7 @@ class PlayerController @Inject constructor(
                     currentIndex = 0
                 )
                 syncFlatQueueFromTiered()
+                schedulePersist()
                 playTrack(track, preserveTieredQueue = true)
             }
             TieredQueue.Tier.AUTOPLAY -> {
@@ -197,6 +219,7 @@ class PlayerController @Inject constructor(
                     currentIndex = 0
                 )
                 syncFlatQueueFromTiered()
+                schedulePersist()
                 playTrack(track, preserveTieredQueue = true)
             }
         }
@@ -303,6 +326,16 @@ class PlayerController @Inject constructor(
     private var currentTrackStartTime: Long = 0L
     private var isResolvingRadio: Boolean = false
     private var hasTriggered80PercentPrefetch: Boolean = false
+    @Volatile
+    private var hasTriggeredVideoIdResolve: Boolean = false
+    @Volatile
+    private var hasTriggeredInitialQueuePrefetch: Boolean = false
+    @Volatile
+    private var midPlayRecoveryAttempted: Boolean = false
+    @Volatile
+    private var pendingPlayStartMs: Long = 0L
+    @Volatile
+    private var pendingPlayTrackId: String? = null
     private var audioFocusBehavior: String = "duck"
     private var pausedByTransientFocusLoss = false
 
@@ -406,6 +439,16 @@ class PlayerController @Inject constructor(
             .build()
     }
 
+    fun prefetch(track: Track) {
+        scope.launch(Dispatchers.IO) {
+            try {
+                streamUrlResolver.resolve(track)
+            } catch (e: Exception) {
+                android.util.Log.w("PlayerController", "Prefetch failed for ${track.id}", e)
+            }
+        }
+    }
+
     private fun prefetchLookaheadAudio() {
         val current = _state.value.currentTrack ?: return
         val currentQueue = _queue.value
@@ -466,7 +509,9 @@ class PlayerController @Inject constructor(
 
         if (remainingCount < 3 && !isResolvingRadio) {
             isResolvingRadio = true
+            _queuePrefetching.value = true
             scope.launch(Dispatchers.IO) {
+                val startMs = SystemClock.elapsedRealtime()
                 try {
                     val candidates = queueRecommendationEngine.generateRadioCandidates(
                         seedTrack = current,
@@ -485,13 +530,16 @@ class PlayerController @Inject constructor(
                                     )
                                 )
                                 syncFlatQueueFromTiered()
+                                schedulePersist(delayMs = 2000L)
                             }
                         }
                     }
+                    android.util.Log.d("PlayerController", "queue prefetch done in ${SystemClock.elapsedRealtime() - startMs}ms")
                 } catch (e: Exception) {
                     android.util.Log.w("PlayerController", "Queue auto-fill failed", e)
                 } finally {
                     isResolvingRadio = false
+                    _queuePrefetching.value = false
                 }
             }
         }
@@ -547,9 +595,17 @@ class PlayerController @Inject constructor(
         }
     }
 
+    private var persistJob: Job? = null
+    @Volatile
+    private var lastPeriodicPersistMs: Long = 0L
+
     private fun serializeQueue(queue: List<Track>): String {
+        if (queue.size > MAX_QUEUE_SIZE) {
+            android.util.Log.d("PlayerController", "serializeQueue capped ${queue.size}->$MAX_QUEUE_SIZE")
+        }
+        val capped = queue.take(MAX_QUEUE_SIZE)
         val arr = JSONArray()
-        for (track in queue) {
+        for (track in capped) {
             val obj = JSONObject()
             obj.put("id", track.id)
             obj.put("title", track.title)
@@ -569,8 +625,13 @@ class PlayerController @Inject constructor(
     private fun deserializeQueue(jsonStr: String): List<Track> {
         return try {
             val arr = JSONArray(jsonStr)
+            if (arr.length() > QueuePersistenceHelper.MAX_LEGACY_QUEUE_THRESHOLD) {
+                android.util.Log.w("PlayerController", "Rejecting oversized legacy queue: ${arr.length()} items")
+                return emptyList()
+            }
+            val limit = minOf(arr.length(), MAX_QUEUE_SIZE)
             val list = mutableListOf<Track>()
-            for (i in 0 until arr.length()) {
+            for (i in 0 until limit) {
                 deserializeTrack(arr.getJSONObject(i).toString())?.let { list.add(it) }
             }
             list
@@ -579,18 +640,110 @@ class PlayerController @Inject constructor(
         }
     }
 
+    private fun schedulePersist(delayMs: Long = 500L) {
+        persistJob?.cancel()
+        persistJob = scope.launch {
+            delay(delayMs)
+            persistPlaybackStateNow()
+        }
+    }
+
     private fun persistPlaybackState() {
+        persistJob?.cancel()
+        persistJob = null
+        persistPlaybackStateNow()
+    }
+
+    private fun persistPlaybackStateNow() {
         val track = _state.value.currentTrack
         val queue = _queue.value
-        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val tiered = _tieredQueue.value
+        val pos = if (exoPlayer.currentMediaItem != null) {
+            exoPlayer.currentPosition.coerceAtLeast(0L)
+        } else {
+            _state.value.positionMs.coerceAtLeast(0L)
+        }
         scope.launch(Dispatchers.IO) {
             try {
                 val trackJson = track?.let { serializeTrack(it) }
                 val queueJson = if (queue.isNotEmpty()) serializeQueue(queue) else null
-                settingsDataStore.savePlaybackState(trackJson, queueJson, pos)
+                val tieredJson = if (tiered.toFlatList().isNotEmpty()) {
+                    TieredQueueSnapshot.encode(tiered.toSnapshot())
+                } else {
+                    null
+                }
+                settingsDataStore.savePlaybackState(trackJson, queueJson, pos, tieredJson)
             } catch (e: Exception) {
                 android.util.Log.w("PlayerController", "Failed to persist playback state", e)
             }
+        }
+    }
+
+    private suspend fun restorePlaybackState() {
+        try {
+            val tieredJson = settingsDataStore.lastTieredQueueJson.firstOrNull()
+            val (trackJson, queueJson, pos) = settingsDataStore.getLastPlaybackState()
+            val restoredPos = (pos ?: 0L).coerceAtLeast(0L)
+
+            if (!tieredJson.isNullOrBlank()) {
+                when (val result = QueuePersistenceHelper.validateAndRestoreTieredSnapshot(tieredJson)) {
+                    is TieredRestoreResult.Valid -> {
+                        if (_state.value.currentTrack == null) {
+                            _tieredQueue.value = result.tieredQueue
+                            syncFlatQueueFromTiered()
+                            _playingFrom.value = result.tieredQueue.context.origin
+                            _state.value = _state.value.copy(
+                                currentTrack = result.currentTrack,
+                                isPlaying = false,
+                                positionMs = restoredPos,
+                                durationMs = result.currentTrack.durationMs,
+                                queue = _queue.value
+                            )
+                            android.util.Log.d(
+                                "PlayerController",
+                                "restore tiered=ok track=${result.currentTrack.id} tier=${result.tieredQueue.currentTier.name} index=${result.tieredQueue.currentIndex} age=${result.ageDays}"
+                            )
+                        }
+                        return
+                    }
+                    is TieredRestoreResult.Invalid -> {
+                        android.util.Log.d(
+                            "PlayerController",
+                            "restore tiered=fail reason=${result.reason} track=none tier=${result.tier} index=${result.index} age=${result.ageDays}"
+                        )
+                    }
+                }
+            } else {
+                android.util.Log.d(
+                    "PlayerController",
+                    "restore tiered=fail reason=missing track=none tier=NONE index=-1 age=-1"
+                )
+            }
+
+            // Legacy flat-queue fallback
+            if (!trackJson.isNullOrBlank()) {
+                val restoredTrack = deserializeTrack(trackJson)
+                val restoredQueue = if (!queueJson.isNullOrBlank()) deserializeQueue(queueJson) else emptyList()
+                if (restoredTrack != null && _state.value.currentTrack == null) {
+                    val effectiveQueue = if (restoredQueue.isNotEmpty()) restoredQueue else listOf(restoredTrack)
+                    val idx = effectiveQueue.indexOfFirst { it.id == restoredTrack.id }.coerceAtLeast(0)
+                    _tieredQueue.value = TieredQueue(
+                        context = QueueTier.Context(effectiveQueue, "Restored"),
+                        currentTier = TieredQueue.Tier.CONTEXT,
+                        currentIndex = idx
+                    )
+                    syncFlatQueueFromTiered()
+                    _state.value = _state.value.copy(
+                        currentTrack = restoredTrack,
+                        isPlaying = false,
+                        positionMs = restoredPos,
+                        durationMs = restoredTrack.durationMs,
+                        queue = _queue.value
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("PlayerController", "Failed to restore playback state", e)
         }
     }
 
@@ -681,26 +834,7 @@ class PlayerController @Inject constructor(
         }
 
         scope.launch {
-            try {
-                val (trackJson, queueJson, pos) = settingsDataStore.getLastPlaybackState()
-                if (!trackJson.isNullOrBlank()) {
-                    val restoredTrack = deserializeTrack(trackJson)
-                    val restoredQueue = if (!queueJson.isNullOrBlank()) deserializeQueue(queueJson) else emptyList()
-                    val restoredPos = pos ?: 0L
-                    if (restoredTrack != null && _state.value.currentTrack == null) {
-                        _queue.value = if (restoredQueue.isNotEmpty()) restoredQueue else listOf(restoredTrack)
-                        _state.value = _state.value.copy(
-                            currentTrack = restoredTrack,
-                            isPlaying = false,
-                            positionMs = restoredPos,
-                            durationMs = restoredTrack.durationMs,
-                            queue = _queue.value
-                        )
-                    }
-                }
-            } catch (e: Exception) {
-                android.util.Log.w("PlayerController", "Failed to restore playback state", e)
-            }
+            restorePlaybackState()
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             try {
@@ -733,11 +867,36 @@ class PlayerController @Inject constructor(
                         positionMs = pos,
                         durationMs = dur
                     )
-                    if (dur > 0L && (pos.toFloat() / dur.toFloat()) >= 0.80f) {
-                        if (!hasTriggered80PercentPrefetch) {
+                    val activeTrack = _state.value.currentTrack
+                    if (activeTrack != null && dur > 0L) {
+                        val progress = pos.toFloat() / dur.toFloat()
+                        if (progress >= 0.20f && !hasTriggeredVideoIdResolve) {
+                            hasTriggeredVideoIdResolve = true
+                            if (activeTrack.provider == ProviderId.JIOSAAVN || activeTrack.youtubeVideoId.isNullOrBlank()) {
+                                val pct = (progress * 100f).toInt().coerceIn(20, 30)
+                                scope.launch {
+                                    val tStart = SystemClock.elapsedRealtime()
+                                    val resolved = trackMatcher.resolveVideoId(activeTrack)
+                                    val elapsed = SystemClock.elapsedRealtime() - tStart
+                                    if (!resolved.isNullOrBlank()) {
+                                        resolvedVideoIds[activeTrack.id] = resolved
+                                        android.util.Log.d(
+                                            "TrackMatcher",
+                                            "resolved videoId=$resolved in ${elapsed}ms at pos=${pct}%"
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (progress >= 0.80f && !hasTriggered80PercentPrefetch) {
                             hasTriggered80PercentPrefetch = true
                             prefetchLookaheadAudio()
                         }
+                    }
+                    val nowElapsed = SystemClock.elapsedRealtime()
+                    if (nowElapsed - lastPeriodicPersistMs >= 30_000L) {
+                        lastPeriodicPersistMs = nowElapsed
+                        persistPlaybackState()
                     }
                 }
                 kotlinx.coroutines.delay(250)
@@ -790,6 +949,9 @@ class PlayerController @Inject constructor(
                         currentHistoryId = newHistoryId
                         currentTrackStartTime = System.currentTimeMillis()
                         hasTriggered80PercentPrefetch = false
+                        hasTriggeredVideoIdResolve = false
+                        midPlayRecoveryAttempted = false
+                        hasTriggeredInitialQueuePrefetch = false
 
                         syncTieredPosition(matchedTrack)
                         _state.value = _state.value.copy(
@@ -822,12 +984,27 @@ class PlayerController @Inject constructor(
                         }
                     }
                 }
-                checkAndPrefetchQueue()
-                prefetchLookaheadAudio()
+                if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
+                    checkAndPrefetchQueue()
+                    prefetchLookaheadAudio()
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 _isBuffering.value = (playbackState == Player.STATE_BUFFERING)
+                if (playbackState == Player.STATE_READY) {
+                    val tappedId = pendingPlayTrackId
+                    if (tappedId != null) {
+                        val elapsed = SystemClock.elapsedRealtime() - pendingPlayStartMs
+                        android.util.Log.d("PlayerController", "tap-to-play firstFrame track=$tappedId elapsed=${elapsed}ms")
+                        pendingPlayTrackId = null
+                    }
+                    if (!hasTriggeredInitialQueuePrefetch) {
+                        hasTriggeredInitialQueuePrefetch = true
+                        checkAndPrefetchQueue()
+                        prefetchLookaheadAudio()
+                    }
+                }
                 if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
                     releaseLoudnessEnhancer()
                 }
@@ -876,6 +1053,48 @@ class PlayerController @Inject constructor(
 
             override fun onPlayerError(error: PlaybackException) {
                 android.util.Log.e("PlayerController", "ExoPlayer error [${error.errorCodeName}]: ${error.message}", error)
+                val failedTrack = _state.value.currentTrack
+                val resumePositionMs = exoPlayer.currentPosition.coerceAtLeast(_state.value.positionMs)
+                if (failedTrack != null && !midPlayRecoveryAttempted) {
+                    midPlayRecoveryAttempted = true
+                    scope.launch {
+                        val quality = runCatching { settingsDataStore.streamingQualityFlow.firstOrNull() }.getOrNull() ?: "Auto"
+                        val cachedVid = resolvedVideoIds[failedTrack.id]
+                            ?: failedTrack.youtubeVideoId?.takeIf { it.isNotBlank() }
+                            ?: withTimeoutOrNull(3000L) { trackMatcher.resolveVideoId(failedTrack) }
+                                ?.also { resolvedVideoIds[failedTrack.id] = it }
+
+                        val recoveredUrl = if (!cachedVid.isNullOrBlank()) {
+                            streamUrlResolver.resolveYoutubeStreamByVideoId(cachedVid, failedTrack, quality)
+                        } else {
+                            null
+                        } ?: streamUrlResolver.resolveLastResortJamendo(failedTrack)
+
+                        if (!recoveredUrl.isNullOrBlank()) {
+                            activeStreamUrl = recoveredUrl
+                            val mediaItem = buildMediaItem(failedTrack, recoveredUrl)
+                            exoPlayer.setMediaItem(mediaItem)
+                            exoPlayer.prepare()
+                            if (resumePositionMs > 0L) {
+                                exoPlayer.seekTo(resumePositionMs)
+                            }
+                            exoPlayer.playWhenReady = true
+                            _playbackError.value = null
+                            return@launch
+                        }
+
+                        _playbackError.value = "Playback failed. Check your connection and retry."
+                        if (error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+                        ) {
+                            kotlinx.coroutines.delay(2000)
+                            exoPlayer.prepare()
+                            exoPlayer.play()
+                        }
+                    }
+                    return
+                }
+
                 _playbackError.value = "Playback failed. Check your connection and retry."
                 if (error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
                     error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
@@ -918,6 +1137,7 @@ class PlayerController @Inject constructor(
                 currentIndex = 0
             )
             syncFlatQueueFromTiered()
+            schedulePersist()
         } else if (_queue.value.none { it.id == track.id }) {
             _queue.value = _queue.value + track
         }
@@ -927,6 +1147,11 @@ class PlayerController @Inject constructor(
             exoPlayer.volume = 1.0f
         }
         // Immediate optimistic UI update so MiniPlayer shows instantly on tap
+        pendingPlayStartMs = SystemClock.elapsedRealtime()
+        pendingPlayTrackId = track.id
+        hasTriggeredVideoIdResolve = false
+        hasTriggeredInitialQueuePrefetch = false
+        midPlayRecoveryAttempted = false
         _state.value = _state.value.copy(
             currentTrack = track,
             isPlaying = true,
@@ -983,11 +1208,11 @@ class PlayerController @Inject constructor(
                         // Ignore history failure
                     }
                 }
-                checkAndPrefetchQueue()
-                prefetchLookaheadAudio()
             } else {
+                pendingPlayTrackId = null
                 // Playback source resolution failed: update isPlaying back to false
                 _state.value = _state.value.copy(isPlaying = false)
+                _playbackError.value = "Playback failed. Check your connection and retry."
             }
         }
     }
@@ -1095,7 +1320,7 @@ class PlayerController @Inject constructor(
             if (exoPlayer.currentMediaItem == null && _state.value.currentTrack != null) {
                 val track = _state.value.currentTrack!!
                 val pos = _state.value.positionMs
-                playTrack(track, initialPositionMs = pos)
+                playTrack(track, preserveTieredQueue = true, initialPositionMs = pos)
             } else {
                 exoPlayer.play()
             }
@@ -1151,6 +1376,7 @@ class PlayerController @Inject constructor(
             currentIndex = safeIndex
         )
         syncFlatQueueFromTiered()
+        schedulePersist()
         playTrack(tracks[safeIndex])
     }
 
@@ -1256,6 +1482,7 @@ class PlayerController @Inject constructor(
     fun seekTo(positionMs: Long) {
         exoPlayer.seekTo(positionMs)
         _state.value = _state.value.copy(positionMs = positionMs)
+        schedulePersist()
     }
 
     fun applyListenTogetherSync(trackId: String, hostPositionMs: Long, isPlaying: Boolean) {
@@ -1301,5 +1528,94 @@ class PlayerController @Inject constructor(
                 }
             }
         }
+    }
+}
+
+internal sealed interface TieredRestoreResult {
+    data class Valid(
+        val tieredQueue: TieredQueue,
+        val currentTrack: Track,
+        val ageDays: Long
+    ) : TieredRestoreResult
+
+    data class Invalid(
+        val reason: String,
+        val tier: String = "NONE",
+        val index: Int = -1,
+        val ageDays: Long = -1L
+    ) : TieredRestoreResult
+}
+
+internal object QueuePersistenceHelper {
+    const val MAX_SNAPSHOT_AGE_MS = 7L * 24L * 60L * 60L * 1000L
+    const val MAX_LEGACY_QUEUE_THRESHOLD = 200
+
+    fun shouldAcceptLegacyQueueCount(count: Int): Boolean = count in 1..MAX_LEGACY_QUEUE_THRESHOLD
+
+    fun validateAndRestoreTieredSnapshot(
+        tieredJson: String?,
+        nowMs: Long = System.currentTimeMillis()
+    ): TieredRestoreResult {
+        if (tieredJson.isNullOrBlank()) {
+            return TieredRestoreResult.Invalid(reason = "missing")
+        }
+        val snapshot = TieredQueueSnapshot.decode(tieredJson)
+            ?: return TieredRestoreResult.Invalid(reason = "corrupt_json")
+
+        val parsedTier = TieredQueueSnapshot.parseTierOrNull(snapshot.currentTier)
+            ?: return TieredRestoreResult.Invalid(
+                reason = "invalid_tier",
+                tier = snapshot.currentTier,
+                index = snapshot.currentIndex
+            )
+
+        val ageMs = nowMs - snapshot.savedAt
+        val ageDays = if (snapshot.savedAt > 0L && ageMs >= 0L) {
+            ageMs / (24L * 60L * 60L * 1000L)
+        } else {
+            -1L
+        }
+        if (snapshot.savedAt <= 0L || ageMs < -3_600_000L || ageMs > MAX_SNAPSHOT_AGE_MS) {
+            return TieredRestoreResult.Invalid(
+                reason = "expired",
+                tier = parsedTier.name,
+                index = snapshot.currentIndex,
+                ageDays = ageDays
+            )
+        }
+
+        val cappedContext = snapshot.contextItems.take(MAX_QUEUE_SIZE)
+        val cappedUser = snapshot.userItems.take(MAX_QUEUE_SIZE)
+        val cappedAutoplay = snapshot.autoplayItems.take(MAX_QUEUE_SIZE)
+        val activeItems = when (parsedTier) {
+            TieredQueue.Tier.CONTEXT -> cappedContext
+            TieredQueue.Tier.USER -> cappedUser
+            TieredQueue.Tier.AUTOPLAY -> cappedAutoplay
+        }
+
+        if (activeItems.isEmpty() || snapshot.currentIndex !in activeItems.indices) {
+            return TieredRestoreResult.Invalid(
+                reason = "index_out_of_bounds",
+                tier = parsedTier.name,
+                index = snapshot.currentIndex,
+                ageDays = ageDays
+            )
+        }
+
+        val restored = TieredQueue(
+            context = QueueTier.Context(
+                items = cappedContext,
+                origin = snapshot.source.ifBlank { "Restored" }
+            ),
+            user = QueueTier.User(items = cappedUser),
+            autoplay = QueueTier.Autoplay(items = cappedAutoplay),
+            currentTier = parsedTier,
+            currentIndex = snapshot.currentIndex
+        )
+        return TieredRestoreResult.Valid(
+            tieredQueue = restored,
+            currentTrack = activeItems[snapshot.currentIndex],
+            ageDays = ageDays.coerceAtLeast(0L)
+        )
     }
 }

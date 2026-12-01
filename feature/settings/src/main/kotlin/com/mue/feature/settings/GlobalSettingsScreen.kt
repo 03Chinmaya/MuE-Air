@@ -1,5 +1,7 @@
 package com.mue.feature.settings
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -9,16 +11,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForwardIos
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.Icon
@@ -29,6 +34,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,8 +65,29 @@ fun GlobalSettingsScreen(
 ) {
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val filteredItems by viewModel.filteredItems.collectAsStateWithLifecycle()
+    val settingsResults by viewModel.settingsResults.collectAsStateWithLifecycle()
     val isGuest by viewModel.isGuest.collectAsStateWithLifecycle()
     val settingsSyncEnabled by viewModel.settingsSyncEnabled.collectAsStateWithLifecycle()
+    val listState = rememberLazyListState()
+    var highlightedKey by remember { mutableStateOf<String?>(null) }
+    var pendingScrollKey by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(pendingScrollKey, searchQuery) {
+        val key = pendingScrollKey
+        if (key != null && searchQuery.isBlank()) {
+            if (key == "settings_sync") {
+                listState.animateScrollToItem(0)
+            }
+            pendingScrollKey = null
+        }
+    }
+
+    LaunchedEffect(highlightedKey) {
+        if (highlightedKey != null) {
+            kotlinx.coroutines.delay(1200L)
+            highlightedKey = null
+        }
+    }
 
     var showGuestDialogFor by remember { mutableStateOf<String?>(null) }
 
@@ -128,7 +155,7 @@ fun GlobalSettingsScreen(
         // Search Bar
         OutlinedTextField(
             value = searchQuery,
-            onValueChange = { viewModel.setSearchQuery(it) },
+            onValueChange = { viewModel.setSettingsQuery(it) },
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 6.dp),
@@ -138,7 +165,7 @@ fun GlobalSettingsScreen(
             },
             trailingIcon = {
                 if (searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { viewModel.setSearchQuery("") }) {
+                    IconButton(onClick = { viewModel.setSettingsQuery("") }) {
                         Icon(Icons.Default.Clear, contentDescription = "Clear", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -159,15 +186,16 @@ fun GlobalSettingsScreen(
         Spacer(modifier = Modifier.height(8.dp))
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
+                .navigationBarsPadding()
                 .padding(bottom = 16.dp)
         ) {
             if (searchQuery.isNotBlank()) {
-                val matchesSync = "settings sync".contains(searchQuery.trim(), ignoreCase = true)
-                // Flat filtered results list
-                if (filteredItems.isEmpty() && !matchesSync) {
-                    item {
+                val trimmedQuery = searchQuery.trim()
+                if (settingsResults.isEmpty()) {
+                    item(key = "settings_search_empty") {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -175,68 +203,129 @@ fun GlobalSettingsScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "No settings matching \"$searchQuery\"",
+                                text = "No settings match \"$trimmedQuery\"",
                                 color = MutedGrey,
                                 style = MaterialTheme.typography.bodyMedium
                             )
                         }
                     }
                 } else {
-                    item {
+                    item(key = "settings_search_header") {
                         Text(
-                            text = "SEARCH RESULTS (${filteredItems.size + if (matchesSync) 1 else 0})",
+                            text = "Results",
                             color = MutedGrey,
                             style = MaterialTheme.typography.labelMedium,
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
                         )
                     }
-                    if (matchesSync) {
-                        item(key = "search_settings_sync") {
-                            SettingsSection("CLOUD SYNC") {
-                                GlassSwitchRow(
-                                    title = "Settings Sync",
-                                    subtitle = if (isGuest) "Sign in to sync preferences across devices" else "Automatically sync preferences across your devices",
-                                    checked = if (isGuest) false else settingsSyncEnabled,
-                                    onCheckedChange = {
-                                        if (isGuest) {
-                                            showGuestDialogFor = "Settings Sync"
-                                        } else {
-                                            viewModel.setSettingsSyncEnabled(it)
+                    items(settingsResults, key = { "${it.section}:${it.title}" }) { entry ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    when (val target = entry.target) {
+                                        is Target.Row -> {
+                                            android.util.Log.d("Settings", "jump key=${target.key}")
+                                            viewModel.setSettingsQuery("")
+                                            pendingScrollKey = target.key
+                                            highlightedKey = target.key
+                                        }
+                                        is Target.SubScreen -> {
+                                            if (isGuest && target.isOnlineOnly) {
+                                                showGuestDialogFor = entry.title
+                                            } else {
+                                                onNavigate(target.route)
+                                            }
                                         }
                                     }
+                                }
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = entry.title,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                if (!entry.subtitle.isNullOrBlank()) {
+                                    Text(
+                                        text = entry.subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    text = entry.section,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
                                 )
                             }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowForwardIos,
+                                contentDescription = null,
+                                tint = MutedGrey,
+                                modifier = Modifier.width(14.dp)
+                            )
                         }
-                    }
-                    items(filteredItems, key = { it.route }) { item ->
-                        SettingRow(
-                            item = item,
-                            isGuest = isGuest,
-                            onClick = {
-                                if (isGuest && item.isOnlineOnly) {
-                                    showGuestDialogFor = item.title
-                                } else {
-                                    onNavigate(item.route)
-                                }
-                            }
-                        )
                     }
                 }
             } else {
                 // Cloud Sync Section
                 item(key = "cloud_sync_section") {
+                    val syncAlpha by animateFloatAsState(
+                        targetValue = if (highlightedKey == "settings_sync") 0.35f else 0f,
+                        animationSpec = tween(durationMillis = 600),
+                        label = "highlight_sync"
+                    )
                     SettingsSection("CLOUD SYNC") {
-                        GlassSwitchRow(
-                            title = "Settings Sync",
-                            subtitle = if (isGuest) "Sign in to sync preferences across devices" else "Automatically sync preferences across your devices",
-                            checked = if (isGuest) false else settingsSyncEnabled,
-                            onCheckedChange = {
-                                if (isGuest) {
-                                    showGuestDialogFor = "Settings Sync"
-                                } else {
-                                    viewModel.setSettingsSyncEnabled(it)
+                        Box(modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = syncAlpha))) {
+                            GlassSwitchRow(
+                                title = "Settings Sync",
+                                subtitle = if (isGuest) "Sign in to sync preferences across devices" else "Automatically sync preferences across your devices",
+                                checked = if (isGuest) false else settingsSyncEnabled,
+                                onCheckedChange = {
+                                    if (isGuest) {
+                                        showGuestDialogFor = "Settings Sync"
+                                    } else {
+                                        viewModel.setSettingsSyncEnabled(it)
+                                    }
                                 }
-                            }
+                            )
+                        }
+                    }
+                }
+
+                // Search Section
+                item(key = "search_section") {
+                    SettingsSection("SEARCH") {
+                        SettingRow(
+                            item = SettingItem(
+                                title = "Search Settings",
+                                subtitle = "Auto-correct, relevance, language, mood, videos",
+                                icon = Icons.Default.Search,
+                                route = "settings/search",
+                                section = "SEARCH"
+                            ),
+                            isGuest = isGuest,
+                            onClick = { onNavigate("settings/search") }
+                        )
+                    }
+                }
+
+                // Appearance Section (Phase 10.11.4-FIX)
+                item(key = "appearance_section") {
+                    SettingsSection("APPEARANCE") {
+                        SettingRow(
+                            item = SettingItem(
+                                title = "Appearance",
+                                subtitle = "Theme, palette, glass, accessibility",
+                                icon = Icons.Default.Palette,
+                                route = "settings/appearance",
+                                section = "APPEARANCE"
+                            ),
+                            isGuest = isGuest,
+                            onClick = { onNavigate("settings/appearance") }
                         )
                     }
                 }

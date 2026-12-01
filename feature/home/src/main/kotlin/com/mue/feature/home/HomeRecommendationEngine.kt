@@ -36,10 +36,43 @@ class HomeRecommendationEngine @Inject constructor(
         return getTimePartition(t1) == getTimePartition(t2)
     }
 
+    /**
+     * Returns the user's top artists ranked by play count in the last 30 days
+     * (from up to 200 recent plays, preventing stale taste).
+     * Returns an empty list gracefully when history is empty (new users).
+     */
+    suspend fun getTopArtists(limit: Int = 3): List<String> {
+        if (limit <= 0) return emptyList()
+        return try {
+            val thirtyDaysAgoMs = System.currentTimeMillis() - 30L * 24L * 3600L * 1000L
+            val recent = libraryDao.getRecentHistory(200)
+                .filter { it.playedAt >= thirtyDaysAgoMs && it.artist.isNotBlank() && !it.artist.equals("Unknown Artist", ignoreCase = true) }
+            if (recent.isEmpty()) return emptyList()
+            recent
+                .groupingBy { it.artist.trim() }
+                .eachCount()
+                .entries
+                .sortedByDescending { it.value }
+                .take(limit)
+                .map { it.key }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun isQuickPicksUnlocked(): Boolean {
+        return try {
+            libraryDao.getRecentHistory(200).distinctBy { it.providerTrackId }.size >= 3
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     suspend fun generateQuickPicks(fallbackTracks: List<Track> = emptyList()): List<Track> {
         return try {
             val history = libraryDao.getRecentHistory(200)
-            if (history.isEmpty()) return fallbackTracks.take(21)
+            val distinctCount = history.distinctBy { it.providerTrackId }.size
+            if (distinctCount < 3) return emptyList()
 
             val now = System.currentTimeMillis()
             val groupedByTrack = history.groupBy { "${it.provider}:::${it.providerTrackId}" }
@@ -120,16 +153,29 @@ class HomeRecommendationEngine @Inject constructor(
         if (ytmCandidates.isEmpty()) return emptyList()
 
         return try {
+            val history = libraryDao.getRecentHistory().firstOrNull() ?: emptyList()
+
+            val nonIndianPlayCount = history.count { entity ->
+                val t = Track(
+                    id = entity.providerTrackId,
+                    title = entity.title,
+                    artist = entity.artist,
+                    album = entity.album,
+                    provider = try { ProviderId.valueOf(entity.provider) } catch (_: Exception) { ProviderId.JIOSAAVN },
+                    language = entity.language
+                )
+                !ContentQualityFilter.isIndianOrRegional(t)
+            }
+            val regionalPriorWeight = maxOf(0.0, 1.0 - (nonIndianPlayCount / 50.0))
+
             // Pre-filter: drop AI, counterfeit, UGC tracks, and tracks with no album and no videoType
             val filteredCandidates = ytmCandidates.filter { track ->
                 val isAiOrCounterfeit = ContentQualityFilter.isAI(track) || ContentQualityFilter.isCounterfeit(track)
                 val isUgc = track.videoType == "UGC"
                 val isUnverified = track.videoType == null && track.albumId == null && track.album.isNullOrBlank()
-                val isIndian = ContentQualityFilter.isIndianOrRegional(track)
-                !isAiOrCounterfeit && !isUgc && !isUnverified && isIndian
+                val allowTrack = if (regionalPriorWeight > 0.8) ContentQualityFilter.isIndianOrRegional(track) else true
+                !isAiOrCounterfeit && !isUgc && !isUnverified && allowTrack
             }
-
-            val history = libraryDao.getRecentHistory().firstOrNull() ?: emptyList()
 
             // Top 5 recent artists from playback history
             val topArtists = history
@@ -185,6 +231,11 @@ class HomeRecommendationEngine @Inject constructor(
                 when (candidate.videoType) {
                     "ATV" -> score += 3.0
                     "OMV" -> score += 2.0
+                }
+
+                // 5. Decaying Indian regional prior (+1.5 at cold start, decays to 0 at 50 non-Indian plays)
+                if (ContentQualityFilter.isIndianOrRegional(candidate)) {
+                    score += 1.5 * regionalPriorWeight
                 }
 
                 candidate to score

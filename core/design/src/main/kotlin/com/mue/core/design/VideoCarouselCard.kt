@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.request.allowHardware
 import coil3.request.crossfade
 import coil3.size.Scale
 
@@ -65,9 +66,10 @@ fun VideoCarouselCard(
                 AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
                         .data(thumbnailUrl)
-                        .crossfade(true)
+                        .size(264, 264)
                         .scale(Scale.FILL)
-                        .size(240, 135)
+                        .crossfade(false)
+                        .allowHardware(true)
                         .build(),
                     contentDescription = title,
                     contentScale = ContentScale.Crop,

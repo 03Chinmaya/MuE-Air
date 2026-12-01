@@ -16,7 +16,7 @@ import { syncRoutes } from './routes/syncRoutes.js';
 import { listenRoutes } from './routes/listenRoutes.js';
 import { recommendationsRoutes } from './routes/recommendationsRoutes.js';
 import { statsRoutes } from './routes/statsRoutes.js';
-import { youtubeRoutes } from './routes/youtubeRoutes.js';
+import { youtubeRoutes, getCachedYoutubeSearchResponse } from './routes/youtubeRoutes.js';
 import { searchRoutes } from './routes/searchRoutes.js';
 import { jiosaavnRoutes } from './routes/jiosaavnRoutes.js';
 import { artistRoutes } from './routes/artistRoutes.js';
@@ -159,6 +159,20 @@ app.get('/api/config', (c) => {
 app.use('/api/search/*', rateLimit({ prefix: 'search', limit: 30, windowSec: 60 }));
 app.use('/api/search', rateLimit({ prefix: 'search', limit: 30, windowSec: 60 }));
 
+// Bypass Upstash Redis rateLimit on GET /api/youtube/search LRU cache hits
+app.get('/api/youtube/search', async (c, next) => {
+  const q = c.req.query('q') || '';
+  const filter = c.req.query('filter');
+  const continuation = c.req.query('continuation');
+  const region = c.req.query('region') || 'IN';
+  const hl = c.req.query('hl') || 'en';
+  const cached = getCachedYoutubeSearchResponse(q, filter, region, hl, continuation);
+  if (cached) {
+    return c.json(cached);
+  }
+  await next();
+});
+
 app.use('/api/youtube/*', rateLimit({ prefix: 'youtube', limit: 60, windowSec: 60 }));
 app.use('/api/youtube', rateLimit({ prefix: 'youtube', limit: 60, windowSec: 60 }));
 
@@ -181,7 +195,12 @@ app.use('/api/artists/*', rateLimit({ prefix: 'artists', limit: 60, windowSec: 6
 app.use('/api/artists', requireAuthOrGuest);
 app.use('/api/artists', rateLimit({ prefix: 'artists', limit: 60, windowSec: 60 }));
 
-app.use('/api/jiosaavn/*', requireAuthOrGuest);
+app.use('/api/jiosaavn/*', async (c, next) => {
+  if (c.req.path === '/api/jiosaavn/autocomplete' || c.req.path === '/api/jiosaavn/search') {
+    return next();
+  }
+  return requireAuthOrGuest(c, next);
+});
 app.use('/api/jiosaavn/*', rateLimit({ prefix: 'jiosaavn', limit: 60, windowSec: 60 }));
 app.use('/api/jiosaavn', requireAuthOrGuest);
 app.use('/api/jiosaavn', rateLimit({ prefix: 'jiosaavn', limit: 60, windowSec: 60 }));

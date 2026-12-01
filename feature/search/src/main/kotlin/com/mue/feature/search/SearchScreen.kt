@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,11 +32,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.CircularProgressIndicator
@@ -39,10 +49,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,19 +64,31 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import com.mue.core.providers.SearchSuggestionEngine
 import androidx.hilt.navigation.compose.hiltViewModel
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.request.allowHardware
 import coil3.request.crossfade
 import com.mue.core.design.ArtistCircleCard
 import com.mue.core.design.CoverCard
 import com.mue.core.design.DarkGrey
+import com.mue.core.design.LocalTabReselectFlow
 import com.mue.core.design.MutedGrey
 import com.mue.core.design.PillSegmentedControl
 import com.mue.core.design.PureBlack
@@ -77,6 +101,8 @@ import com.mue.core.design.VideoListRow
 import com.mue.core.design.applePressEffect
 import com.mue.core.design.liquidGlass
 import com.mue.core.model.Track
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -91,21 +117,24 @@ fun SearchScreen(
     onNavigateToAlbum: (String) -> Unit = {},
     onNavigateToPlaylist: (String) -> Unit = {}
 ) {
-    val query by viewModel.query.collectAsStateWithLifecycle()
-    val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
-    val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
-    val allResults by viewModel.allResults.collectAsStateWithLifecycle()
-    val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
-    val artistResults by viewModel.artistResults.collectAsStateWithLifecycle()
-    val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
-    val playerState by viewModel.playerState.collectAsStateWithLifecycle()
-
-    val currentPlayingId = playerState.currentTrack?.id
-    val isPlaying = playerState.isPlaying
-
+    val searchFocusRequester = remember { FocusRequester() }
     var selectedTrackForMenu by remember { mutableStateOf<Track?>(null) }
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
+    val listState = rememberLazyListState()
+    val reselectFlow = LocalTabReselectFlow.current
+
+    androidx.compose.runtime.LaunchedEffect(reselectFlow) {
+        reselectFlow?.collect { route ->
+            if (route == "search") {
+                if (listState.firstVisibleItemIndex > 0) {
+                    coroutineScope.launch { listState.animateScrollToItem(0) }
+                } else {
+                    viewModel.retry()
+                }
+            }
+        }
+    }
 
     selectedTrackForMenu?.let { track ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -119,7 +148,7 @@ fun SearchScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .liquidGlass(shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                    .background(Color(0xFF1C1C1E).copy(alpha = 0.95f))
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.95f))
                     .padding(horizontal = 20.dp, vertical = 20.dp)
             ) {
                 Column(
@@ -139,7 +168,12 @@ fun SearchScreen(
                         ) {
                             if (!track.artworkUrl.isNullOrBlank()) {
                                 AsyncImage(
-                                    model = track.artworkUrl,
+                                    model = ImageRequest.Builder(LocalContext.current)
+                                        .data(track.artworkUrl)
+                                        .size(96, 96)
+                                        .crossfade(false)
+                                        .allowHardware(true)
+                                        .build(),
                                     contentDescription = track.title,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.matchParentSize()
@@ -151,7 +185,7 @@ fun SearchScreen(
                             Text(
                                 text = track.title,
                                 style = MaterialTheme.typography.titleMedium,
-                                color = PureWhite,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -160,7 +194,7 @@ fun SearchScreen(
                             Text(
                                 text = track.artist,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MutedGrey,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -189,18 +223,46 @@ fun SearchScreen(
                         Icon(
                             imageVector = Icons.Rounded.PlayArrow,
                             contentDescription = "Play",
-                            tint = PureWhite,
+                            tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(22.dp)
                         )
                         Text(
                             text = "Play Now",
-                            color = PureWhite,
+                            color = MaterialTheme.colorScheme.onSurface,
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.Medium
                         )
                     }
 
-                    // Action 2: Add to Queue
+                    // Action 2: Play next
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .applePressEffect()
+                            .clickable {
+                                viewModel.playNextInUserQueue(track)
+                                selectedTrackForMenu = null
+                            }
+                            .padding(vertical = 12.dp, horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlaylistPlay,
+                            contentDescription = "Play next",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            text = "Play next",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+
+                    // Action 3: Add to queue
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -216,13 +278,13 @@ fun SearchScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.QueueMusic,
-                            contentDescription = "Add to Queue",
-                            tint = PureWhite,
+                            contentDescription = "Add to queue",
+                            tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(22.dp)
                         )
                         Text(
-                            text = "Add to Queue",
-                            color = PureWhite,
+                            text = "Add to queue",
+                            color = MaterialTheme.colorScheme.onSurface,
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.Medium
                         )
@@ -254,12 +316,12 @@ fun SearchScreen(
                         Icon(
                             imageVector = Icons.Rounded.Share,
                             contentDescription = "Share",
-                            tint = PureWhite,
+                            tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(22.dp)
                         )
                         Text(
                             text = "Share YouTube Music Link",
-                            color = PureWhite,
+                            color = MaterialTheme.colorScheme.onSurface,
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.Medium
                         )
@@ -274,31 +336,359 @@ fun SearchScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // Pinned Header Section
+        // Pinned Header Section (isolated per-slot StateFlow collectors)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 6.dp)
         ) {
-            SearchField(
-                query = query,
-                onQueryChange = { viewModel.onQueryChange(it) },
-                onSubmit = { viewModel.submitSearch() },
-                modifier = Modifier.fillMaxWidth()
+            SearchFieldSlot(
+                viewModel = viewModel,
+                searchFocusRequester = searchFocusRequester
             )
+            FilterChipsSlot(viewModel = viewModel)
+            TopResultSlot(
+                viewModel = viewModel,
+                onTrackClick = onTrackClick,
+                onNavigateToArtist = onNavigateToArtist,
+                onNavigateToAlbum = onNavigateToAlbum
+            )
+            ErrorBannerSlot(viewModel = viewModel)
+        }
 
-            // Category Segmented Control (persistently visible when query is not blank)
-            if (query.isNotBlank()) {
-                Spacer(modifier = Modifier.height(10.dp))
-                PillSegmentedControl(
-                    options = SearchCategory.entries.map { it.label },
-                    selectedIndex = selectedCategory.ordinal,
-                    onSelect = { index ->
-                        viewModel.onCategorySelect(SearchCategory.entries[index])
-                    }
+        SearchResultsSlot(
+            viewModel = viewModel,
+            listState = listState,
+            onTrackClick = onTrackClick,
+            onShowTrackMenu = { selectedTrackForMenu = it },
+            onNavigateToArtist = onNavigateToArtist,
+            onNavigateToAlbum = onNavigateToAlbum,
+            onNavigateToPlaylist = onNavigateToPlaylist
+        )
+    }
+}
+
+@Composable
+private fun SearchFieldSlot(
+    viewModel: SearchViewModel,
+    searchFocusRequester: FocusRequester
+) {
+    val query by viewModel.query.collectAsStateWithLifecycle()
+    val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
+    val isSuggestionsLoading by viewModel.isSuggestionsLoading.collectAsStateWithLifecycle()
+    val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
+    var searchFieldFocused by remember { mutableStateOf(false) }
+    var anchorSize by remember { mutableStateOf(IntSize.Zero) }
+    val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+    val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+
+    LaunchedEffect(Unit) {
+        if (query.isBlank()) {
+            searchFocusRequester.requestFocus()
+        }
+    }
+
+    val showSuggestionDropdown =
+        searchFieldFocused && query.trim().length >= 2 && !suggestions.isEmpty
+    androidx.activity.compose.BackHandler(enabled = showSuggestionDropdown) {
+        viewModel.onSuggestionDismiss()
+    }
+    Box(modifier = Modifier.fillMaxWidth()) {
+        SearchField(
+            query = query,
+            onQueryChange = { viewModel.onQueryChange(it) },
+            onSubmit = {
+                viewModel.submitSearch()
+                viewModel.onSuggestionDismiss()
+                focusManager.clearFocus()
+            },
+            focusRequester = searchFocusRequester,
+            autoFocus = query.isBlank(),
+            isSuggestionsLoading = isSuggestionsLoading,
+            onFocusChanged = { focused ->
+                searchFieldFocused = focused
+                if (!focused) viewModel.onSuggestionDismiss()
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .onGloballyPositioned { coordinates ->
+                    anchorSize = coordinates.size
+                }
+        )
+        if (showSuggestionDropdown && anchorSize.width > 0) {
+            val dropdownWidth = with(density) { anchorSize.width.toDp() }
+            val maxDropdownHeight = (configuration.screenHeightDp * 0.6f).dp
+            val queryItems = suggestions.queries.take(5)
+            val trackItems = suggestions.tracks.take(5)
+
+            Popup(
+                alignment = Alignment.TopStart,
+                offset = IntOffset(0, anchorSize.height),
+                onDismissRequest = { viewModel.onSuggestionDismiss() },
+                properties = PopupProperties(
+                    focusable = false,
+                    dismissOnBackPress = true,
+                    dismissOnClickOutside = true
                 )
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 6.dp,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .width(dropdownWidth)
+                        .padding(top = 6.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = maxDropdownHeight)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        queryItems.forEach { suggestion ->
+                            val isDidYouMean = suggestion.text.startsWith(SearchSuggestionEngine.DID_YOU_MEAN_PREFIX)
+                            val hasMatchingHistory = suggestion.isLocal &&
+                                recentSearches.any {
+                                    it.track == null && it.query == suggestion.text.trim().lowercase()
+                                }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .clickable {
+                                        focusManager.clearFocus()
+                                        viewModel.onQuerySuggestionTap(suggestion.text)
+                                    }
+                                    .padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (suggestion.isLocal) Icons.Rounded.History else Icons.Rounded.Search,
+                                    contentDescription = null,
+                                    tint = if (isDidYouMean) Color(0xFFFF6961) else MutedGrey,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = suggestion.text,
+                                    color = if (isDidYouMean) Color(0xFFFF6961) else MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = if (isDidYouMean) FontWeight.SemiBold else FontWeight.Normal,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (hasMatchingHistory) {
+                                    androidx.compose.material3.IconButton(
+                                        onClick = { viewModel.removeSearch(suggestion.text) },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Remove",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (queryItems.isNotEmpty() && trackItems.isNotEmpty()) {
+                            HorizontalDivider(
+                                color = Color.White.copy(alpha = 0.1f),
+                                thickness = 0.5.dp
+                            )
+                        }
+
+                        trackItems.forEach { track ->
+                            val durationText = formatSuggestionDuration(track.durationMs)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(56.dp)
+                                    .clickable {
+                                        focusManager.clearFocus()
+                                        viewModel.onTrackSuggestionTap(track)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(DarkGrey),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (!track.artworkUrl.isNullOrBlank()) {
+                                        AsyncImage(
+                                            model = ImageRequest.Builder(context)
+                                                .data(track.artworkUrl)
+                                                .size(96, 96)
+                                                .crossfade(false)
+                                                .allowHardware(true)
+                                                .build(),
+                                            contentDescription = track.title,
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentScale = ContentScale.Crop
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = track.title,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = "${track.title} — ${track.artist}",
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (durationText.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = durationText,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+private fun formatSuggestionDuration(durationMs: Long): String {
+    if (durationMs <= 0L) return ""
+    val totalSec = durationMs / 1000L
+    val mins = totalSec / 60L
+    val secs = totalSec % 60L
+    return "%d:%02d".format(mins, secs)
+}
+
+@Composable
+private fun TopResultSlot(
+    viewModel: SearchViewModel,
+    onTrackClick: (Track) -> Unit,
+    onNavigateToArtist: (String) -> Unit,
+    onNavigateToAlbum: (String) -> Unit
+) {
+    val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
+    val query by viewModel.query.collectAsStateWithLifecycle()
+    val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
+    val isQueryPending by viewModel.isQueryPending.collectAsStateWithLifecycle()
+    val error by viewModel.error.collectAsStateWithLifecycle()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val allResults by viewModel.allResults.collectAsStateWithLifecycle()
+    val searchIntent by viewModel.searchIntent.collectAsStateWithLifecycle()
+
+    val activeTopResult = uiState.topResult ?: allResults.topResult
+    if (selectedCategory == SearchCategory.ALL &&
+        query.trim().length >= 2 &&
+        !isLoading &&
+        activeTopResult != null
+    ) {
+        Spacer(modifier = Modifier.height(10.dp))
+        TopResultCard(
+            topResult = activeTopResult,
+            onPlayTrack = { track -> onTrackClick(track) },
+            onAddTrack = { track -> viewModel.addToQueue(track) },
+            onArtistClick = onNavigateToArtist,
+            onAlbumClick = { albumId -> onNavigateToAlbum("album/$albumId") },
+            intent = searchIntent,
+            intentLabel = SearchIntent.topResultKind(searchIntent)
+        )
+    }
+}
+
+@Composable
+private fun ErrorBannerSlot(viewModel: SearchViewModel) {
+    val error by viewModel.error.collectAsStateWithLifecycle()
+    if (!error.isNullOrBlank()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = error!!,
+                color = com.mue.core.design.AccentRed,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f)
+            )
+            androidx.compose.material3.TextButton(
+                onClick = {
+                    viewModel.retry()
+                    viewModel.clearError()
+                }
+            ) {
+                Text("Retry", color = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterChipsSlot(viewModel: SearchViewModel) {
+    val query by viewModel.query.collectAsStateWithLifecycle()
+    val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
+    val orderedCategories by viewModel.orderedCategories.collectAsStateWithLifecycle()
+    val showVideos by viewModel.showVideos.collectAsStateWithLifecycle()
+    val visibleCategories = orderedCategories.filter { it != SearchCategory.VIDEOS || showVideos }
+    if (query.trim().length >= 2) {
+        Spacer(modifier = Modifier.height(10.dp))
+        PillSegmentedControl(
+            options = visibleCategories.map { it.label },
+            selectedIndex = visibleCategories.indexOf(selectedCategory).coerceAtLeast(0),
+            onSelect = { index ->
+                visibleCategories.getOrNull(index)?.let { viewModel.onCategorySelect(it) }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SearchResultsSlot(
+    viewModel: SearchViewModel,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    onTrackClick: (Track) -> Unit,
+    onShowTrackMenu: (Track) -> Unit,
+    onNavigateToArtist: (String) -> Unit,
+    onNavigateToAlbum: (String) -> Unit,
+    onNavigateToPlaylist: (String) -> Unit
+) {
+    val query by viewModel.query.collectAsStateWithLifecycle()
+    val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
+    val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
+    val isQueryPending by viewModel.isQueryPending.collectAsStateWithLifecycle()
+    val error by viewModel.error.collectAsStateWithLifecycle()
+    val allResults by viewModel.allResults.collectAsStateWithLifecycle()
+    val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
+    val artistResults by viewModel.artistResults.collectAsStateWithLifecycle()
+    val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
+    val didYouMean by viewModel.didYouMean.collectAsStateWithLifecycle()
+    val autoCorrectEnabled by viewModel.autoCorrectEnabled.collectAsStateWithLifecycle()
+    val blockedCount by viewModel.blockedCount.collectAsStateWithLifecycle()
+    val softWarn by viewModel.softWarn.collectAsStateWithLifecycle()
+    val showVideos by viewModel.showVideos.collectAsStateWithLifecycle()
+    val playbackStateFlow = remember(viewModel) {
+        viewModel.playerState.map { it.isPlaying to it.currentTrack?.id }.distinctUntilChanged()
+    }
+    val (isPlaying, currentPlayingId) = playbackStateFlow.collectAsStateWithLifecycle(initialValue = false to null).value
 
         val hasActiveResults = when (selectedCategory) {
             SearchCategory.ALL -> {
@@ -325,12 +715,53 @@ fun SearchScreen(
 
         // Scrollable Content
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 16.dp),
             contentPadding = PaddingValues(top = 8.dp, bottom = LayoutTokens.ListBottomPaddingWithMiniPlayer),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            if (query.trim().length >= 2 && !isLoading && didYouMean != null) {
+                item(key = "did_you_mean_banner") {
+                    DidYouMeanBanner(
+                        state = didYouMean,
+                        autoCorrectEnabled = autoCorrectEnabled,
+                        onApply = viewModel::applyCorrection,
+                        onDismiss = viewModel::dismissDidYouMean
+                    )
+                }
+            }
+            if (query.trim().length >= 2 && !isLoading && softWarn != null && hasActiveResults) {
+                item(key = "soft_warn_banner") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White.copy(alpha = 0.06f))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = softWarn ?: "",
+                            color = MutedGrey,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        androidx.compose.material3.IconButton(
+                            onClick = viewModel::dismissSoftWarn,
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Dismiss warning",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
             when {
                 // 1. Loading Skeleton State
                 isLoading -> {
@@ -342,8 +773,8 @@ fun SearchScreen(
                     }
                 }
 
-                // 3. Empty Query State (Show Recent Searches or Placeholder)
-                query.isBlank() -> {
+                // 3. Empty / Under-Min-Length Query State (Show Recent Searches or Placeholder)
+                query.trim().length < 2 -> {
                     if (recentSearches.isNotEmpty()) {
                         item(key = "recent_searches_header") {
                             Row(
@@ -356,7 +787,7 @@ fun SearchScreen(
                                 Text(
                                     text = "Recent Searches",
                                     style = MaterialTheme.typography.titleLarge,
-                                    color = PureWhite,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
@@ -389,7 +820,7 @@ fun SearchScreen(
                             ) {
                                 Text(
                                     text = "Search for songs, albums, or artists",
-                                    color = MutedGrey,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodyLarge
                                 )
                             }
@@ -397,18 +828,25 @@ fun SearchScreen(
                     }
                 }
 
+                // 3b. Pending debounced / in-flight query or active error banner: avoid premature/contradictory empty state
+                (isQueryPending || error != null) && !hasActiveResults -> Unit
+
                 // 4. Results Empty State
                 !hasActiveResults -> {
                     item(key = "no_results") {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 100.dp),
+                                .padding(top = if (blockedCount > 0 && didYouMean != null) 32.dp else 100.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = emptyMessage,
-                                color = MutedGrey,
+                                text = if (blockedCount > 0 && didYouMean != null) {
+                                    "$blockedCount results hidden due to low relevance. Tap the suggestion above to search again."
+                                } else {
+                                    emptyMessage
+                                },
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodyLarge
                             )
                         }
@@ -417,20 +855,6 @@ fun SearchScreen(
 
                 // 5. Results Available: Categorized View for ALL
                 selectedCategory == SearchCategory.ALL -> {
-                    // Top Result Hero Card
-                    allResults.topResult?.let { top ->
-                        item(key = "all_top_result") {
-                            TopResultCard(
-                                topResult = top,
-                                onPlayTrack = { track -> onTrackClick(track) },
-                                onAddTrack = { track -> viewModel.addToQueue(track) },
-                                onArtistClick = onNavigateToArtist,
-                                onAlbumClick = { albumId -> onNavigateToAlbum("album/$albumId") }
-                            )
-                            Spacer(modifier = Modifier.height(14.dp))
-                        }
-                    }
-
                     // 1. Songs (compact vertical list matching YouTube Music)
                     if (allResults.songs.isNotEmpty()) {
                         item(key = "header_songs") {
@@ -440,14 +864,16 @@ fun SearchScreen(
                                 horizontalPadding = 0.dp
                             )
                         }
-                        items(allResults.songs.take(4), key = { "all_song_${it.id}" }) { track ->
+                        itemsIndexed(allResults.songs.take(4), key = { _, it -> "all_song_${it.id}" }) { index, track ->
                             val isTrackPlaying = isPlaying && currentPlayingId == track.id
-                            SearchMediaRow(
-                                track = track,
+                            com.mue.core.design.BitChordTrackRow(
+                                title = track.title,
+                                artist = track.artist,
+                                artworkUrl = track.artworkUrl,
+                                index = index,
                                 isPlaying = isTrackPlaying,
-                                onClick = { onTrackClick(track) },
-                                onClickMore = { selectedTrackForMenu = track },
-                                onLongClick = { selectedTrackForMenu = track },
+                                onPlay = { onTrackClick(track) },
+                                onOverflow = { onShowTrackMenu(track) },
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -457,7 +883,7 @@ fun SearchScreen(
                     }
 
                     // 2. Videos Carousel
-                    if (allResults.videos.isNotEmpty()) {
+                    if (showVideos && allResults.videos.isNotEmpty()) {
                         item(key = "header_videos") {
                             SectionHeader(
                                 title = "Videos",
@@ -587,14 +1013,16 @@ fun SearchScreen(
 
                 // 6. Results Available: Dedicated View for SONGS
                 selectedCategory == SearchCategory.SONGS -> {
-                    items(searchResults, key = { "${it.id}_${it.provider.name}" }) { track ->
+                    itemsIndexed(searchResults, key = { _, it -> "${it.id}_${it.provider.name}" }) { index, track ->
                         val isTrackPlaying = isPlaying && currentPlayingId == track.id
-                        SearchMediaRow(
-                            track = track,
+                        com.mue.core.design.BitChordTrackRow(
+                            title = track.title,
+                            artist = track.artist,
+                            artworkUrl = track.artworkUrl,
+                            index = index,
                             isPlaying = isTrackPlaying,
-                            onClick = { onTrackClick(track) },
-                            onClickMore = { selectedTrackForMenu = track },
-                            onLongClick = { selectedTrackForMenu = track }
+                            onPlay = { onTrackClick(track) },
+                            onOverflow = { onShowTrackMenu(track) }
                         )
                         HorizontalDivider(
                             color = Color.White.copy(alpha = 0.08f),
@@ -605,7 +1033,7 @@ fun SearchScreen(
                 }
 
                 // 7. Results Available: Dedicated View for VIDEOS
-                selectedCategory == SearchCategory.VIDEOS -> {
+                selectedCategory == SearchCategory.VIDEOS && showVideos -> {
                     itemsIndexed(
                         items = searchResults,
                         key = { _, it -> "${it.id}_${it.provider.name}" }
@@ -713,8 +1141,9 @@ fun SearchScreen(
                                     AsyncImage(
                                         model = ImageRequest.Builder(LocalContext.current)
                                             .data(artist.artworkUrl)
-                                            .crossfade(true)
-                                            .size(256)
+                                            .size(96, 96)
+                                            .crossfade(false)
+                                            .allowHardware(true)
                                             .build(),
                                         contentDescription = artist.name,
                                         modifier = Modifier.fillMaxSize(),
@@ -724,7 +1153,7 @@ fun SearchScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.Person,
                                         contentDescription = artist.name,
-                                        tint = PureWhite.copy(alpha = 0.6f),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(28.dp)
                                     )
                                 }
@@ -735,7 +1164,7 @@ fun SearchScreen(
                                     text = artist.name,
                                     style = MaterialTheme.typography.bodyLarge,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = PureWhite,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -743,7 +1172,7 @@ fun SearchScreen(
                                 Text(
                                     text = if (!subCount.isNullOrBlank()) subCount else "Artist",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MutedGrey,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -758,5 +1187,4 @@ fun SearchScreen(
                 }
             }
         }
-    }
 }

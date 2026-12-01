@@ -28,13 +28,28 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
+      - name: Decode Release Keystore (if configured)
+        if: ${{ secrets.MU_AIR_KEYSTORE_BASE64 != '' }}
+        run: echo "${{ secrets.MU_AIR_KEYSTORE_BASE64 }}" | base64 --decode > app/release.keystore
+
       - name: Build Release APK
+        env:
+          MU_AIR_STORE_PW: ${{ secrets.MU_AIR_STORE_PW }}
+          MU_AIR_KEY_PW: ${{ secrets.MU_AIR_KEY_PW }}
+          MU_AIR_KEYSTORE: ${{ secrets.MU_AIR_KEYSTORE || 'release.keystore' }}
+          MU_AIR_KEY_ALIAS: ${{ secrets.MU_AIR_KEY_ALIAS || 'mueair' }}
         run: ./gradlew :app:assembleRelease --no-daemon
 
-      - name: Rename Release APK
+      - name: Verify and Stage Release APK
         run: |
           mkdir -p release_assets
-          cp app/build/outputs/apk/release/app-release-unsigned.apk release_assets/mue-air-release.apk
+          APK_PATH=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          test -n "$APK_PATH"
+          if tar -tf "$APK_PATH" | grep -iqE "traceharbor|measure"; then
+            echo "ERROR: Instrumentation classes found in release APK!"
+            exit 1
+          fi
+          cp "$APK_PATH" release_assets/mue-air-release.apk
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

@@ -4,6 +4,8 @@ plugins {
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.hilt)
     alias(libs.plugins.ksp)
+    id("com.kernelflux.traceharbor.plugin") version "0.0.1"
+    id("sh.measure.android.gradle") version "0.15.0"
     // REMOVED: google.services (Firebase)
 }
 
@@ -44,6 +46,15 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+
+    applicationVariants.all {
+        if (buildType.name == "release") {
+            outputs.all {
+                val v = this as com.android.build.gradle.internal.api.BaseVariantOutputImpl
+                v.outputFileName = "MuE Air-v${versionName}.apk"
+            }
         }
     }
 
@@ -115,9 +126,54 @@ dependencies {
     implementation(libs.androidx.palette.ktx)
     implementation(libs.timber)
 
+    // Phase 10.3.2: Debug-only performance & network observability
+    debugImplementation("com.kernelflux.mobile:traceharbor-android-lib:0.0.1")
+    debugImplementation("com.kernelflux.mobile:traceharbor-trace-canary:0.0.1")
+    debugImplementation("com.kernelflux.mobile:traceharbor-traffic:0.0.1")
+    debugImplementation("sh.measure:measure-android:0.23.1")
+    // Expose okhttp 4.12.0 directly on debug root configuration so Measure's OkHttpTransformer detects it
+    debugImplementation("com.squareup.okhttp3:okhttp:4.12.0")
+
     // REMOVED: libsignal-client, firebase-bom, firebase-messaging,
     //          glance-appwidget, glance-material3, biometric, unifiedpush,
     //          coreLibraryDesugaring
+}
+
+traceHarbor {
+    logLevel = "I"
+    trace {
+        isEnable = false // Global off; enabled for debug variants in androidComponents below
+        ignorePackages = mutableListOf(
+            "androidx.", "kotlinx.", "dagger.", "okhttp3.", "coil."
+        )
+    }
+}
+
+measure {
+    variantFilter {
+        if (!name.contains("debug", ignoreCase = true)) {
+            enabled = false
+        }
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val isDebug = variant.buildType == "debug"
+        val cap = variant.name.replaceFirstChar { it.uppercase() }
+        tasks.named(
+            "transform${cap}ClassesWithTraceHarbor",
+            com.kernelflux.traceharbor.plugin.trace.TraceHarborTraceTask::class.java
+        ) {
+            notCompatibleWithConfigurationCache("TraceHarborTraceTask accesses Task.project at execution time")
+            enableTrace.set(isDebug)
+        }
+    }
+}
+
+// Local-only debug mode: avoid failing/retrying uploadBuildToMeasure without dashboard credentials.
+tasks.matching { it.name.startsWith("upload") && it.name.endsWith("BuildToMeasure") }.configureEach {
+    enabled = false
 }
 
 

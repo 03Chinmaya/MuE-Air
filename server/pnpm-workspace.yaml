@@ -1,8 +1,6 @@
-packages:
-  - '.'
-overrides:
-  zod: '>=4.6.7'
 allowBuilds:
-  '@biomejs/biome': false
-  argon2: true
-  esbuild: true
+  argon2: set this to true or false
+  esbuild: set this to true or false
+overrides:
+  engine.io: ">=6.6.12"
+  zod: ">=4.6.7"

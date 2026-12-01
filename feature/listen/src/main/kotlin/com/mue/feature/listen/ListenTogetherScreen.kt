@@ -208,16 +208,37 @@ fun ListenTogetherScreen(
         }
         is UiState.InRoom -> {
             val isMuted by viewModel.isMuted.collectAsStateWithLifecycle()
+            val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+            val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
+            val reactions by viewModel.reactions.collectAsStateWithLifecycle()
+            val isMicActive by viewModel.isMicActive.collectAsStateWithLifecycle()
+            val audioRoute by viewModel.audioRoute.collectAsStateWithLifecycle()
+            val roomSearchResults by viewModel.roomSearchResults.collectAsStateWithLifecycle()
 
             ListenTogetherInRoomContent(
                 state = state,
                 currentTrack = currentTrack,
                 isPlaying = isPlaying,
                 isMuted = isMuted,
+                positionMs = playbackState.positionMs,
+                durationMs = playbackState.durationMs,
+                chatMessages = chatMessages,
+                reactions = reactions,
+                isMicActive = isMicActive,
+                audioRoute = audioRoute,
+                roomSearchResults = roomSearchResults,
+                lyricsRepository = viewModel.lyricsRepository,
                 onTogglePlayPause = { viewModel.togglePlayPause() },
                 onSkipToNext = { viewModel.skipToNext() },
                 onSkipToPrevious = { viewModel.skipToPrevious() },
+                onSeekTo = { viewModel.seekTo(it) },
                 onToggleMute = { viewModel.toggleMute() },
+                onToggleVoice = { viewModel.toggleVoice() },
+                onSendChat = { viewModel.sendChatMessage(it) },
+                onSendReaction = { viewModel.sendReaction(it) },
+                onSearchTracks = { viewModel.searchTracksForRoom(it) },
+                onAddTrackToRoom = { viewModel.addTrackToRoom(it) },
+                onSelectAudioDevice = { viewModel.selectAudioDevice(it) },
                 onLeaveRoom = { showExitConfirmDialog = true },
                 onEndSession = { showExitConfirmDialog = true },
                 onResync = { viewModel.resync() },
@@ -406,6 +427,17 @@ private fun ListenTogetherLobbyContent(
     }
 
     val scrollState = rememberScrollState()
+    val reselectFlow = com.mue.core.design.LocalTabReselectFlow.current
+
+    LaunchedEffect(reselectFlow) {
+        reselectFlow?.collect { route ->
+            if (route == "listen" || route == "listen_together") {
+                if (scrollState.value > 0) {
+                    scrollState.animateScrollTo(0)
+                }
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -775,16 +807,32 @@ private fun ListenTogetherConnectingContent(
     }
 }
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun ListenTogetherInRoomContent(
     state: UiState.InRoom,
     currentTrack: com.mue.core.model.Track?,
     isPlaying: Boolean,
     isMuted: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    chatMessages: List<com.mue.core.player.RoomChatMessage>,
+    reactions: List<com.mue.core.player.RoomReaction>,
+    isMicActive: Boolean,
+    audioRoute: String,
+    roomSearchResults: List<com.mue.core.model.Track>,
+    lyricsRepository: com.mue.core.lyrics.LyricsRepository,
     onTogglePlayPause: () -> Unit,
     onSkipToNext: () -> Unit,
     onSkipToPrevious: () -> Unit,
+    onSeekTo: (Long) -> Unit,
     onToggleMute: () -> Unit,
+    onToggleVoice: () -> Unit,
+    onSendChat: (String) -> Unit,
+    onSendReaction: (String) -> Unit,
+    onSearchTracks: (String) -> Unit,
+    onAddTrackToRoom: (com.mue.core.model.Track) -> Unit,
+    onSelectAudioDevice: (android.media.AudioDeviceInfo?) -> Unit,
     onLeaveRoom: () -> Unit,
     onEndSession: () -> Unit,
     onResync: () -> Unit,
@@ -795,6 +843,12 @@ private fun ListenTogetherInRoomContent(
     val haptic = LocalHapticFeedback.current
     var copied by remember { mutableStateOf(false) }
     var showQueueDialog by remember { mutableStateOf(false) }
+    var showLyricsSheet by remember { mutableStateOf(false) }
+    var showOutputDialog by remember { mutableStateOf(false) }
+    var showAddSheet by remember { mutableStateOf(false) }
+    var showChatSheet by remember { mutableStateOf(false) }
+    var chatInput by remember { mutableStateOf("") }
+    var roomSearchQuery by remember { mutableStateOf("") }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -827,6 +881,19 @@ private fun ListenTogetherInRoomContent(
     }
 
     val scrollState = rememberScrollState()
+    val reselectFlow = com.mue.core.design.LocalTabReselectFlow.current
+
+    LaunchedEffect(reselectFlow) {
+        reselectFlow?.collect { route ->
+            if (route == "listen" || route == "listen_together") {
+                if (scrollState.value > 0) {
+                    scrollState.animateScrollTo(0)
+                } else {
+                    onResync()
+                }
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -1045,6 +1112,48 @@ private fun ListenTogetherInRoomContent(
                     }
                 }
 
+                // Floating Reaction Chips over Artwork
+                if (reactions.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        reactions.takeLast(4).forEach { reaction ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.Black.copy(alpha = 0.65f))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text(text = reaction.emoji, fontSize = 14.sp)
+                            }
+                        }
+                    }
+                }
+
+                // Floating Reaction Chips over Artwork
+                if (reactions.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        reactions.takeLast(4).forEach { reaction ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.Black.copy(alpha = 0.65f))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text(text = reaction.emoji, fontSize = 14.sp)
+                            }
+                        }
+                    }
+                }
+
                 // Drift Overlay: When drift > 150ms
                 if (state.syncStatus == SyncStatus.DRIFT) {
                     Box(
@@ -1102,7 +1211,31 @@ private fun ListenTogetherInRoomContent(
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // SeekBar (interactive for Host, display-only for Guests)
+            val safeDuration = durationMs.coerceAtLeast(1L)
+            com.mue.core.design.ThinSlider(
+                value = (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f),
+                onValueChange = { frac ->
+                    if (state.isHost) {
+                        onSeekTo((frac * safeDuration).toLong())
+                    }
+                },
+                onValueChangeFinished = {},
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                val posSec = (positionMs / 1000L).coerceAtLeast(0L)
+                val durSec = (durationMs / 1000L).coerceAtLeast(0L)
+                Text("%d:%02d".format(posSec / 60, posSec % 60), color = MutedGrey, fontSize = 11.sp)
+                Text("%d:%02d".format(durSec / 60, durSec % 60), color = MutedGrey, fontSize = 11.sp)
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
 
             // Differentiated Playback Controls (Host vs Guest)
             if (state.isHost) {
@@ -1271,34 +1404,164 @@ private fun ListenTogetherInRoomContent(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Glass Dock Container
+                // Glass Dock Container (Queue, Lyrics, Output, Add, Chat, Voice)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .liquidGlass(hazeState = hazeState, cornerRadius = 24.dp)
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .padding(horizontal = 8.dp, vertical = 8.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
+                        horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Queue Trigger
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .applePressEffect()
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    showQueueDialog = true
-                                }
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Rounded.QueueMusic, contentDescription = "Queue", tint = PureWhite, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Queue", color = PureWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        IconButton(onClick = { showQueueDialog = true }) {
+                            Icon(Icons.Rounded.QueueMusic, contentDescription = "Queue", tint = PureWhite, modifier = Modifier.size(20.dp))
                         }
+                        IconButton(onClick = { showLyricsSheet = true }) {
+                            Icon(Icons.Rounded.MusicNote, contentDescription = "Lyrics", tint = PureWhite, modifier = Modifier.size(20.dp))
+                        }
+                        IconButton(onClick = { showOutputDialog = true }) {
+                            Icon(Icons.Rounded.Headphones, contentDescription = "Output", tint = PureWhite, modifier = Modifier.size(20.dp))
+                        }
+                        IconButton(onClick = { showAddSheet = true }) {
+                            Icon(Icons.Default.Add, contentDescription = "Add to Room", tint = PureWhite, modifier = Modifier.size(20.dp))
+                        }
+                        IconButton(onClick = { showChatSheet = true }) {
+                            Icon(Icons.Rounded.Chat, contentDescription = "Chat", tint = PureWhite, modifier = Modifier.size(20.dp))
+                        }
+                        IconButton(onClick = { onToggleVoice() }) {
+                            Icon(
+                                imageVector = if (isMicActive) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                                contentDescription = if (isMicActive) "Voice On" else "Voice Off",
+                                tint = if (isMicActive) Color(0xFF22C55E) else PureWhite,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (showLyricsSheet && currentTrack != null) {
+                val lyricsFlow = remember(currentTrack.id) {
+                    lyricsRepository.getLyrics(currentTrack.id, currentTrack.title, currentTrack.artist)
+                }
+                val lyrics by lyricsFlow.collectAsStateWithLifecycle(initialValue = null)
+                androidx.compose.material3.ModalBottomSheet(
+                    onDismissRequest = { showLyricsSheet = false },
+                    containerColor = Color(0xFF141416),
+                    contentColor = PureWhite
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
+                        Text("Lyrics — ${currentTrack.title}", color = PureWhite, fontWeight = FontWeight.Bold)
+                        Spacer(modifier = Modifier.height(12.dp))
+                        val lines = lyrics?.lines.orEmpty()
+                        if (lines.isEmpty()) {
+                            Text("Lyrics Not Available", color = MutedGrey)
+                        } else {
+                            lines.take(20).forEach { line ->
+                                Text(line.text, color = PureWhite.copy(alpha = 0.85f), modifier = Modifier.padding(vertical = 4.dp))
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(24.dp))
+                    }
+                }
+            }
+
+            if (showOutputDialog) {
+                GlassAlertDialog(
+                    onDismissRequest = { showOutputDialog = false },
+                    title = { Text("Audio Output", color = PureWhite, fontWeight = FontWeight.Bold) },
+                    text = { Text("Current route: $audioRoute", color = MutedGrey) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            onSelectAudioDevice(null)
+                            showOutputDialog = false
+                        }) { Text("Use System Default", color = PureWhite) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showOutputDialog = false }) { Text("Close", color = MutedGrey) }
+                    }
+                )
+            }
+
+            if (showAddSheet) {
+                androidx.compose.material3.ModalBottomSheet(
+                    onDismissRequest = { showAddSheet = false },
+                    containerColor = Color(0xFF141416),
+                    contentColor = PureWhite
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                        Text("Add to Room Queue", color = PureWhite, fontWeight = FontWeight.Bold)
+                        Spacer(modifier = Modifier.height(10.dp))
+                        androidx.compose.material3.OutlinedTextField(
+                            value = roomSearchQuery,
+                            onValueChange = {
+                                roomSearchQuery = it
+                                onSearchTracks(it)
+                            },
+                            label = { Text("Search songs...") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        roomSearchResults.take(8).forEachIndexed { idx, track ->
+                            com.mue.core.design.BitChordTrackRow(
+                                title = track.title,
+                                artist = track.artist,
+                                artworkUrl = track.artworkUrl,
+                                index = idx,
+                                isPlaying = false,
+                                onPlay = {
+                                    onAddTrackToRoom(track)
+                                    showAddSheet = false
+                                }
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(20.dp))
+                    }
+                }
+            }
+
+            if (showChatSheet) {
+                androidx.compose.material3.ModalBottomSheet(
+                    onDismissRequest = { showChatSheet = false },
+                    containerColor = Color(0xFF141416),
+                    contentColor = PureWhite
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                        Text("Room Chat & Reactions", color = PureWhite, fontWeight = FontWeight.Bold)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            listOf("👍", "❤️", "😂", "🔥").forEach { emoji ->
+                                TextButton(onClick = { onSendReaction(emoji) }) {
+                                    Text(emoji, fontSize = 20.sp)
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        chatMessages.takeLast(12).forEach { msg ->
+                            Text("${msg.userId}: ${msg.text}", color = PureWhite, fontSize = 13.sp, modifier = Modifier.padding(vertical = 2.dp))
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.OutlinedTextField(
+                                value = chatInput,
+                                onValueChange = { chatInput = it },
+                                placeholder = { Text("Message room...") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            TextButton(onClick = {
+                                if (chatInput.isNotBlank()) {
+                                    onSendChat(chatInput)
+                                    chatInput = ""
+                                }
+                            }) { Text("Send", color = PureWhite, fontWeight = FontWeight.Bold) }
+                        }
+                        Spacer(modifier = Modifier.height(20.dp))
                     }
                 }
             }

@@ -29,6 +29,7 @@ dependencies {
     implementation(project(":core:network"))
     implementation(project(":core:database"))
     implementation(project(":core:player"))
+    implementation(project(":core:lyrics"))
     implementation(project(":core:providers"))
     implementation(project(":core:datastore"))
     implementation(project(":core:auth"))

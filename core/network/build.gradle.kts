@@ -51,4 +51,9 @@ dependencies {
     implementation(libs.ktor.client.auth)
     implementation(libs.ktor.client.logging)
     implementation(libs.socketio.client)
+    testImplementation(libs.junit.jupiter)
+}
+
+tasks.withType<Test> {
+    useJUnitPlatform()
 }

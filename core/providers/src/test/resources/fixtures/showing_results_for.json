@@ -1,0 +1,14 @@
+{
+  "showingResultsForRenderer": {
+    "correctedQuery": {
+      "runs": [
+        { "text": "arijit singh" }
+      ]
+    },
+    "originalQuery": {
+      "runs": [
+        { "text": "arjit singh" }
+      ]
+    }
+  }
+}
