@@ -9,6 +9,7 @@ import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
 import com.google.common.collect.ImmutableList
+import com.mue.core.player.R
 
 /**
  * Custom MediaNotification.Provider wrapping DefaultMediaNotificationProvider
@@ -25,6 +26,9 @@ class MuEMediaNotificationProvider(
         .setChannelId(channelId)
         .setNotificationId(notificationId)
         .build()
+        .apply {
+            setSmallIcon(R.drawable.mue_notification_icon)
+        }
 
     override fun createNotification(
         mediaSession: MediaSession,
@@ -44,7 +48,9 @@ class MuEMediaNotificationProvider(
                 Notification.FLAG_ONGOING_EVENT or
                 Notification.FLAG_ONLY_ALERT_ONCE
         } else {
-            base.notification.flags = (base.notification.flags and Notification.FLAG_ONGOING_EVENT.inv()) or
+            base.notification.flags = (base.notification.flags and
+                Notification.FLAG_ONGOING_EVENT.inv() and
+                Notification.FLAG_NO_CLEAR.inv()) or
                 Notification.FLAG_ONLY_ALERT_ONCE
         }
         return base

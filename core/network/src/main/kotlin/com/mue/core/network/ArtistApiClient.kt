@@ -87,6 +87,11 @@ data class ArtistTrackDto(
     val artistChannelId: String? = null,
     val albumId: String? = null
 ) {
+    fun toTrackOrNull(): Track? {
+        if (title.isNullOrBlank() && videoId.isNullOrBlank()) return null
+        return toTrack()
+    }
+
     fun toTrack(): Track {
         val resolvedId = id ?: videoId ?: java.util.UUID.randomUUID().toString()
         val resolvedTitle = title ?: "Unknown Track"
@@ -124,6 +129,11 @@ data class ArtistVideoDto(
     val videoType: String? = null,
     val provider: String? = null
 ) {
+    fun toTrackOrNull(): Track? {
+        if (title.isNullOrBlank() && videoId.isNullOrBlank()) return null
+        return toTrack()
+    }
+
     fun toTrack(): Track {
         val resolvedId = videoId ?: id ?: java.util.UUID.randomUUID().toString()
         val resolvedTitle = title ?: name ?: "Video"
@@ -147,6 +157,20 @@ data class ArtistVideoDto(
 @Serializable
 data class ArtistVideosResponse(
     val videos: List<ArtistVideoDto> = emptyList()
+)
+
+@Serializable
+data class ArtistPlaylistDto(
+    val id: String,
+    val title: String,
+    val artworkUrl: String? = null,
+    val author: String? = null,
+    val trackCount: Int? = null
+)
+
+@Serializable
+data class ArtistPlaylistsResponse(
+    val playlists: List<ArtistPlaylistDto> = emptyList()
 )
 
 @Serializable
@@ -260,6 +284,16 @@ class ArtistApiClient @Inject constructor(
                 throw Exception("Failed to fetch artist videos: HTTP ${response.status.value}")
             }
             response.body<ArtistVideosResponse>().videos
+        }
+    }
+
+    suspend fun getArtistPlaylists(artistId: String): Result<List<ArtistPlaylistDto>> = runCatching {
+        NetworkConfig.executeWithFallback("/api/youtube/artist/$artistId/playlists") { fullUrl ->
+            val response = httpClient.get(fullUrl)
+            if (!response.status.isSuccess()) {
+                throw Exception("Failed to fetch artist playlists: HTTP ${response.status.value}")
+            }
+            response.body<ArtistPlaylistsResponse>().playlists
         }
     }
 }

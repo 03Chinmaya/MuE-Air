@@ -82,7 +82,6 @@ class HomeCacheRepositoryTest {
 
         repo.writeSections(
             listOf(
-                section("continue_listening", 0, 3, now),
                 section("quick_picks", 1, 5, now),
                 section("imported_playlists", 2, 2, now),
                 section("trending_feed", 3, 4, now),

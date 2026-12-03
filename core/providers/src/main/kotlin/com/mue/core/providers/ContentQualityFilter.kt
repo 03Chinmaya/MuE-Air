@@ -65,39 +65,74 @@ object ContentQualityFilter {
         return true
     }
 
-    fun isIndianOrRegional(track: Track): Boolean {
-        if (track.provider == ProviderId.JIOSAAVN) return true
-
+    private fun matchesIndianMetadata(track: Track): Boolean {
         val title = track.title
         val artist = track.artist
         val album = track.album ?: ""
         val lang = track.language?.lowercase()?.trim()
 
-        if (NON_INDIAN_ARTISTS_REGEX.containsMatchIn(artist) || NON_INDIAN_ARTISTS_REGEX.containsMatchIn(title)) {
-            return false
-        }
-
         if (!lang.isNullOrBlank() && INDIAN_LANGUAGES.any { lang.contains(it) }) {
             return true
         }
-
         if (INDIC_SCRIPT_REGEX.containsMatchIn(title) || INDIC_SCRIPT_REGEX.containsMatchIn(artist) || INDIC_SCRIPT_REGEX.containsMatchIn(album)) {
             return true
         }
-
         if (INDIAN_LABELS_REGEX.containsMatchIn(artist) || INDIAN_LABELS_REGEX.containsMatchIn(album) || INDIAN_LABELS_REGEX.containsMatchIn(title)) {
             return true
         }
-
         if (INDIAN_ARTISTS_REGEX.containsMatchIn(artist) || INDIAN_ARTISTS_REGEX.containsMatchIn(title)) {
             return true
         }
-
         if (INDIAN_KEYWORDS_REGEX.containsMatchIn(title) || INDIAN_KEYWORDS_REGEX.containsMatchIn(album)) {
             return true
         }
-
         return false
+    }
+
+    fun isIndianOrRegional(track: Track): Boolean {
+        if (track.provider == ProviderId.JIOSAAVN) return true
+        if (NON_INDIAN_ARTISTS_REGEX.containsMatchIn(track.artist) || NON_INDIAN_ARTISTS_REGEX.containsMatchIn(track.title)) {
+            return false
+        }
+        return matchesIndianMetadata(track)
+    }
+
+    /**
+     * Relaxed YTM-style radio acceptance filter:
+     * - Trusts JioSaavn and RDAMVM/radio metadata without hardcoded regional allowlists.
+     * - Blocks explicit junk (CJK podcasts / foreign radio edits) and protects Indian taste
+     *   against Western pop/K-pop leakage when [seed] is Indian/regional.
+     */
+    fun isAcceptableForSeed(candidate: Track, seed: Track): Boolean {
+        val cjkOrForeignRegex = Regex(
+            "[\\u3040-\\u30FF\\u4E00-\\u9FFF\\uAC00-\\uD7AF]|\\b(podcast|radio edit|versi[oó]n)\\b",
+            RegexOption.IGNORE_CASE
+        )
+        if (cjkOrForeignRegex.containsMatchIn(candidate.title) ||
+            cjkOrForeignRegex.containsMatchIn(candidate.artist)
+        ) {
+            return false
+        }
+        if (candidate.provider == ProviderId.JIOSAAVN) return true
+
+        val seedIsIndian = seed.provider == ProviderId.JIOSAAVN || isIndianOrRegional(seed)
+        if (seedIsIndian && (
+                NON_INDIAN_ARTISTS_REGEX.containsMatchIn(candidate.artist) ||
+                    NON_INDIAN_ARTISTS_REGEX.containsMatchIn(candidate.title)
+                )
+        ) {
+            return false
+        }
+
+        val candLang = candidate.language?.lowercase()?.trim()
+        if (!candLang.isNullOrBlank()) {
+            val seedLang = seed.language?.lowercase()?.trim()
+            return (!seedLang.isNullOrBlank() && candLang.equals(seedLang, ignoreCase = true)) ||
+                INDIAN_LANGUAGES.any { candLang.contains(it) }
+        }
+
+        // Trust untagged RDAMVM / YouTube Music radio candidates
+        return true
     }
 
     fun inferLanguage(track: Track): String? {

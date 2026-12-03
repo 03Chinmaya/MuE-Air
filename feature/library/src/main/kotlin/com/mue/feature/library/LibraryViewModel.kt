@@ -75,6 +75,11 @@ data class SavedAlbum(
     val tracks: List<Track> = emptyList()
 )
 
+data class CachedTrackUi(
+    val track: Track,
+    val fileSize: Long
+)
+
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -161,6 +166,30 @@ class LibraryViewModel @Inject constructor(
         .map { entries ->
             entries.take(4).mapNotNull { entry ->
                 songDao.getSongById(entry.songId)?.artworkUrl
+            }
+        }
+        .flowOn(Dispatchers.IO)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val cachedTracks: StateFlow<List<CachedTrackUi>> = cachedSongsList
+        .map { entries ->
+            entries.mapNotNull { entry ->
+                songDao.getSongById(entry.songId)?.let { song ->
+                    CachedTrackUi(
+                        track = Track(
+                            id = song.id,
+                            title = song.title,
+                            artist = song.artist,
+                            album = song.album ?: "",
+                            artworkUrl = song.artworkUrl,
+                            durationMs = song.durationMs,
+                            provider = try { ProviderId.valueOf(song.provider) } catch (_: Exception) { ProviderId.JIOSAAVN },
+                            youtubeVideoId = song.youtubeVideoId,
+                            language = song.language
+                        ),
+                        fileSize = entry.fileSize
+                    )
+                }
             }
         }
         .flowOn(Dispatchers.IO)

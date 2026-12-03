@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.MaterialTheme
@@ -50,7 +51,7 @@ import dev.chrisbanes.haze.hazeSource
 @Composable
 fun MuELayout(
     navController: NavHostController,
-    miniPlayer: @Composable ((HazeState) -> Unit)? = null,
+    miniPlayer: @Composable ((HazeState, Boolean) -> Unit)? = null,
     isImmersive: Boolean = false,
     content: @Composable (PaddingValues) -> Unit
 ) {
@@ -150,8 +151,9 @@ fun MuELayout(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(Color.Transparent)
+                            .then(if (!isRootTab) Modifier.navigationBarsPadding() else Modifier)
                     ) {
-                        miniPlayer?.invoke(hazeState)
+                        miniPlayer?.invoke(hazeState, frostedEnabled)
                         if (isRootTab) {
                             FloatingBottomBar(
                                 tabs = tabs,

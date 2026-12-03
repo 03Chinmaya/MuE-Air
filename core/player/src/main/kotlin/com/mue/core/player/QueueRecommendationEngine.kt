@@ -7,6 +7,7 @@ import com.mue.core.model.Track
 import com.mue.core.providers.ContentQualityFilter
 import com.mue.core.providers.InnerTubeXProvider
 import com.mue.core.providers.ServerYouTubeProvider
+import com.mue.core.providers.TrackDeduplicator
 import com.mue.core.providers.TrackMatcher as JioSaavnTrackMatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -14,6 +15,11 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
+
+internal data class RadioResult(
+    val tracks: List<Track>,
+    val sourceStep: String
+)
 
 @Singleton
 class QueueRecommendationEngine @Inject constructor(
@@ -26,117 +32,191 @@ class QueueRecommendationEngine @Inject constructor(
         private const val TAG = "QueueRecoEngine"
         private const val MAX_PER_ARTIST = 2
         private const val MAX_FOR_SEED_ARTIST = 4
-        private const val TARGET_CANDIDATES = 10
+        const val MAX_AUTOPLAY_ITEMS = 20
+        private const val STEP_RADIO_TIMEOUT_MS = 1500L
+        private const val STEP_DEFAULT_TIMEOUT_MS = 1200L
     }
 
     suspend fun generateRadioCandidates(
         seedTrack: Track,
         recentTracks: List<Track> = emptyList(),
         sessionTasteVector: SessionTasteVector = SessionTasteVector()
-    ): List<Track> {
+    ): List<Track> = generateRadioResult(seedTrack, recentTracks, sessionTasteVector).tracks
+
+    internal suspend fun generateRadioResult(
+        seedTrack: Track,
+        recentTracks: List<Track> = emptyList(),
+        sessionTasteVector: SessionTasteVector = SessionTasteVector()
+    ): RadioResult {
         return try {
             val recentTrackIds = recentTracks.map { it.id }.toSet()
-            val seedArtist = seedTrack.artist.trim()
+            val recentDedupeKeys = recentTracks.map { TrackDeduplicator.dedupeKey(it) }.toSet()
+            val seedArtist = cleanSeedArtist(seedTrack.artist)
             val seedArtistKey = seedArtist.lowercase()
+            val primaryArtist = seedArtist.split(",", "&").firstOrNull()?.trim().orEmpty()
             val seedVideoId = seedTrack.youtubeVideoId ?: seedTrack.id
+            val seedLanguage = ContentQualityFilter.inferLanguage(seedTrack)
 
             val hasYoutubeSeed = !seedTrack.youtubeVideoId.isNullOrBlank() ||
                 (seedTrack.provider == ProviderId.YOUTUBE_MUSIC && seedTrack.id.length in 10..12)
 
-            // 1. Fetch related candidates via RDAMVM<videoId> radio when a YouTube ID exists; else artist search.
-            val radioResults = if (hasYoutubeSeed) {
-                runCatching {
-                    withTimeoutOrNull(650L) { innerTubeXProvider.getRadioPlaylist(seedVideoId) }
-                }.getOrNull().orEmpty()
-            } else {
-                emptyList()
-            }
-
-            val searchResults = if (radioResults.isNotEmpty()) {
-                radioResults
-            } else {
-                val query = if (seedArtist.isNotBlank() && seedArtist != "Unknown Artist") {
-                    seedArtist.split(",").firstOrNull()?.trim().orEmpty().ifBlank { seedTrack.title }
-                } else {
-                    seedTrack.title
-                }
-                withTimeoutOrNull(750L) {
-                    runCatching { serverYouTubeProvider.search(query, filter = "songs") }
-                        .getOrNull()?.takeIf { it.isNotEmpty() }
-                        ?: runCatching { innerTubeXProvider.search(query) }.getOrNull()
-                }.orEmpty()
-            }
-
-            if (searchResults.isEmpty()) return emptyList()
-
-            // Filter out exact seed track, recent tracks, and heavily skipped artists (>=3 skips)
-            val filteredCandidates = searchResults.filter { candidate ->
-                val artistKey = candidate.artist.lowercase().trim()
-                val skipPenalty = sessionTasteVector.penalizedArtists[artistKey] ?: 0
-                candidate.id != seedTrack.id &&
-                !candidate.title.equals(seedTrack.title, ignoreCase = true) &&
-                !recentTrackIds.contains(candidate.id) &&
-                skipPenalty < 3
-            }
-
-            // 2. Score candidates: 4-tier sorting + ATV preference + session taste penalties
-            val seedLanguage = ContentQualityFilter.inferLanguage(seedTrack)
-            val scoredCandidates = filteredCandidates.map { candidate ->
-                var score = 1.0
-                if (candidate.videoType == "ATV") {
-                    score += 3.0 // Prefer catalogue Audio Track Video over OMV
-                }
-
-                val isExactSeedArtist = candidate.artist.equals(seedArtist, ignoreCase = true)
-                val isSimilarArtist = !isExactSeedArtist && (
-                    candidate.artist.contains(seedArtist, ignoreCase = true) ||
-                        seedArtist.contains(candidate.artist, ignoreCase = true)
-                    )
-                val candidateLanguage = ContentQualityFilter.inferLanguage(candidate)
-                val isSameLanguage = seedLanguage != null &&
-                    candidateLanguage != null &&
-                    seedLanguage.equals(candidateLanguage, ignoreCase = true)
-
-                when {
-                    isExactSeedArtist -> score += 40.0 // Tier 1: Seed Artist
-                    isSameLanguage && isSimilarArtist -> score += 25.0 // Tier 2: Same Language + Artist Similarity
-                    isSameLanguage -> score += 15.0 // Tier 3: Same Language (different artist)
-                    isSimilarArtist -> score += 10.0 // Fallback artist similarity when language is unknown
-                }
-
-                // Tier 4: Play History (playCount > 0)
-                val playCount = runCatching { songDao.getPlayCount(candidate.id) }.getOrNull() ?: 0
-                if (playCount > 0) {
-                    score += 5.0
-                }
-
-                val artistKey = candidate.artist.lowercase().trim()
-                val penalty = sessionTasteVector.penalizedArtists[artistKey] ?: 0
-                if (penalty > 0) {
-                    score -= 10.0 * penalty
-                }
-                candidate to score
-            }.sortedByDescending { it.second }.map { it.first }
-
-            // 3. Enforce caps: max 2 per artist, max 4 for seed artist
+            val seenIds = mutableSetOf(seedTrack.id)
+            val seenDedupeKeys = mutableSetOf(TrackDeduplicator.dedupeKey(seedTrack))
             val artistCounts = mutableMapOf<String, Int>()
-            val cappedList = mutableListOf<Track>()
+            val collected = mutableListOf<Track>()
+            val contributingSteps = mutableListOf<String>()
 
-            for (track in scoredCandidates) {
-                val artistKey = track.artist.lowercase().trim()
-                val count = artistCounts.getOrDefault(artistKey, 0)
-                val cap = if (artistKey == seedArtistKey) MAX_FOR_SEED_ARTIST else MAX_PER_ARTIST
-                if (count < cap) {
-                    artistCounts[artistKey] = count + 1
-                    cappedList.add(track)
+            suspend fun appendStepResults(stepName: String, rawTracks: List<Track>) {
+                if (rawTracks.isEmpty() || collected.size >= MAX_AUTOPLAY_ITEMS) return
+
+                // Dedup across steps first
+                val deduped = rawTracks.filter { candidate ->
+                    val dKey = TrackDeduplicator.dedupeKey(candidate)
+                    !recentTrackIds.contains(candidate.id) &&
+                        !recentDedupeKeys.contains(dKey) &&
+                        seenIds.add(candidate.id) &&
+                        seenDedupeKeys.add(dKey)
                 }
-                if (cappedList.size >= TARGET_CANDIDATES) break
+
+                // Filter AFTER dedup
+                val filtered = deduped.filter { candidate ->
+                    val artistKey = candidate.artist.lowercase().trim()
+                    val skipPenalty = sessionTasteVector.penalizedArtists[artistKey] ?: 0
+                    !candidate.title.equals(seedTrack.title, ignoreCase = true) &&
+                        skipPenalty < 3 &&
+                        !ContentQualityFilter.shouldReject(candidate) &&
+                        ContentQualityFilter.isAcceptableForSeed(candidate, seedTrack)
+                }
+                if (filtered.isEmpty()) return
+
+                // Intra-step scoring only (preserves strict Step A > Step B > Step C > Step D > Step E ordering)
+                val scoredWithinStep = filtered.mapIndexed { idx, candidate ->
+                    var score = 0.0
+                    if (candidate.videoType == "ATV") score += 3.0
+                    val isExactSeedArtist = candidate.artist.equals(seedArtist, ignoreCase = true)
+                    val isSimilarArtist = !isExactSeedArtist && primaryArtist.length >= 3 && (
+                        candidate.artist.contains(primaryArtist, ignoreCase = true) ||
+                            seedArtist.contains(candidate.artist, ignoreCase = true)
+                        )
+                    val candLang = ContentQualityFilter.inferLanguage(candidate)
+                    val isSameLang = seedLanguage != null && candLang != null &&
+                        seedLanguage.equals(candLang, ignoreCase = true)
+
+                    when {
+                        isExactSeedArtist -> score += 20.0
+                        isSameLang && isSimilarArtist -> score += 15.0
+                        isSameLang -> score += 10.0
+                        isSimilarArtist -> score += 8.0
+                    }
+
+                    val playCount = runCatching { songDao.getPlayCount(candidate.id) }.getOrNull() ?: 0
+                    if (playCount > 0) score += 5.0
+
+                    val artistKey = candidate.artist.lowercase().trim()
+                    val likeCount = sessionTasteVector.likedArtists[artistKey] ?: 0
+                    if (likeCount > 0) score += 8.0 * likeCount
+                    val penalty = sessionTasteVector.penalizedArtists[artistKey] ?: 0
+                    if (penalty > 0) score -= 10.0 * penalty
+
+                    Triple(candidate, score, idx)
+                }.sortedWith(
+                    compareByDescending<Triple<Track, Double, Int>> { it.second }
+                        .thenBy { it.third }
+                ).map { it.first }
+
+                var addedFromStep = 0
+                for (track in scoredWithinStep) {
+                    if (collected.size >= MAX_AUTOPLAY_ITEMS) break
+                    val artistKey = track.artist.lowercase().trim()
+                    val count = artistCounts.getOrDefault(artistKey, 0)
+                    val cap = if (artistKey == seedArtistKey) MAX_FOR_SEED_ARTIST else MAX_PER_ARTIST
+                    if (count < cap) {
+                        artistCounts[artistKey] = count + 1
+                        collected.add(track)
+                        addedFromStep++
+                    }
+                }
+                if (addedFromStep > 0) {
+                    contributingSteps.add(stepName)
+                }
             }
 
-            // 4. Skip per-track JioSaavn cross-matching on hot path when tracks already come from JioSaavn,
-            // or parallelize within 500ms budget for YouTube candidates so total queue prefetch stays <=1.5s.
-            coroutineScope {
-                cappedList.map { track ->
+            // Step A (Primary): RDAMVM<videoId>
+            if (hasYoutubeSeed && collected.size < MAX_AUTOPLAY_ITEMS) {
+                val stepA = withTimeoutOrNull(STEP_RADIO_TIMEOUT_MS) {
+                    runCatching { innerTubeXProvider.getRadioPlaylist(seedVideoId) }.getOrDefault(emptyList())
+                }.orEmpty()
+                appendStepResults("RDAMVM", stepA)
+            }
+
+            // Step B (Fill): Same artist
+            if (collected.size < MAX_AUTOPLAY_ITEMS &&
+                primaryArtist.isNotBlank() &&
+                !seedArtist.equals("Unknown Artist", ignoreCase = true)
+            ) {
+                val stepB = withTimeoutOrNull(STEP_DEFAULT_TIMEOUT_MS) {
+                    val artistId = seedTrack.artistChannelId?.takeIf { it.isNotBlank() } ?: primaryArtist
+                    runCatching { innerTubeXProvider.getArtist(artistId) }.getOrDefault(emptyList())
+                        .ifEmpty {
+                            runCatching { innerTubeXProvider.search(primaryArtist, filter = "songs") }
+                                .getOrDefault(emptyList())
+                        }
+                }.orEmpty()
+                appendStepResults("ARTIST", stepB)
+            }
+
+            // Step C (Fill): Same album
+            val albumId = seedTrack.albumId?.takeIf { it.isNotBlank() }
+            if (collected.size < MAX_AUTOPLAY_ITEMS && albumId != null) {
+                val stepC = withTimeoutOrNull(STEP_DEFAULT_TIMEOUT_MS) {
+                    runCatching { innerTubeXProvider.getAlbum(albumId) }.getOrDefault(emptyList())
+                }.orEmpty()
+                appendStepResults("ALBUM", stepC)
+            }
+
+            // Step D (Fill): Related artist search
+            if (collected.size < MAX_AUTOPLAY_ITEMS &&
+                primaryArtist.isNotBlank() &&
+                !seedArtist.equals("Unknown Artist", ignoreCase = true)
+            ) {
+                val stepD = withTimeoutOrNull(STEP_DEFAULT_TIMEOUT_MS) {
+                    runCatching { innerTubeXProvider.search("$primaryArtist songs", filter = "songs") }
+                        .getOrDefault(emptyList())
+                        .ifEmpty {
+                            runCatching { serverYouTubeProvider.search("$primaryArtist similar", filter = "songs") }
+                                .getOrDefault(emptyList())
+                        }
+                }.orEmpty()
+                appendStepResults("RELATED", stepD)
+            }
+
+            // Step E (Fill): Same language + era
+            if (collected.size < MAX_AUTOPLAY_ITEMS && (!seedLanguage.isNullOrBlank() || seedTrack.year != null)) {
+                val langEraQuery = "${seedLanguage.orEmpty()} songs ${seedTrack.year ?: ""}".trim()
+                val stepE = withTimeoutOrNull(STEP_DEFAULT_TIMEOUT_MS) {
+                    runCatching { innerTubeXProvider.search(langEraQuery, filter = "songs") }
+                        .getOrDefault(emptyList())
+                        .ifEmpty {
+                            runCatching { serverYouTubeProvider.search(langEraQuery, filter = "songs") }
+                                .getOrDefault(emptyList())
+                        }
+                }.orEmpty()
+                appendStepResults("LANGUAGE_ERA", stepE)
+            }
+
+            val sourceStep = contributingSteps.firstOrNull() ?: "NONE"
+            if (collected.size < 5) {
+                runCatching {
+                    Log.w(TAG, "QueueRecoEngine: sparse radio (${collected.size} items) steps=$contributingSteps")
+                }
+            } else {
+                runCatching {
+                    Log.d(TAG, "RadioResult(step=$sourceStep, steps=$contributingSteps, count=${collected.size}, top=${collected.take(5).map { it.title }})")
+                }
+            }
+
+            val matched = coroutineScope {
+                collected.map { track ->
                     async {
                         if (track.provider == ProviderId.YOUTUBE_MUSIC) {
                             withTimeoutOrNull(500L) {
@@ -148,9 +228,25 @@ class QueueRecommendationEngine @Inject constructor(
                     }
                 }.awaitAll()
             }
+
+            RadioResult(tracks = matched, sourceStep = sourceStep)
         } catch (e: Exception) {
-            Log.e(TAG, "Error generating radio candidates for seed track: ${seedTrack.title}", e)
-            emptyList()
+            runCatching { Log.e(TAG, "Error generating radio candidates for seed track: ${seedTrack.title}", e) }
+            RadioResult(tracks = emptyList(), sourceStep = "ERROR")
         }
+    }
+
+    private fun cleanSeedArtist(raw: String): String {
+        return raw.split("•")
+            .map { it.trim() }
+            .firstOrNull { part ->
+                part.isNotBlank() &&
+                    !part.equals("Song", ignoreCase = true) &&
+                    !part.equals("Video", ignoreCase = true) &&
+                    !part.equals("Album", ignoreCase = true) &&
+                    !part.equals("Single", ignoreCase = true) &&
+                    !Regex("^\\d+:\\d{2}$").matches(part)
+            }
+            ?: raw.trim()
     }
 }

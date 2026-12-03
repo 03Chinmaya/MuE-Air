@@ -198,7 +198,7 @@ class SearchHistoryRepository @Inject constructor(
     }
 
     suspend fun removeItem(type: String, id: String) {
-        searchHistoryDao.removeByKey(type, id)
+        searchHistoryDao.deleteByTypeAndId(type.trim().lowercase(), id.trim())
     }
 
     suspend fun clearHistory() {

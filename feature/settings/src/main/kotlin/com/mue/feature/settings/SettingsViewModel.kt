@@ -807,7 +807,9 @@ class SettingsViewModel @Inject constructor(
 
     fun refreshCacheSize() {
         viewModelScope.launch {
-            val cacheBytes = withContext(Dispatchers.IO) { audioCacheManager.getSize() }
+            val cacheBytes = withContext(Dispatchers.IO) {
+                audioCacheManager.getSize() + mediaCacheManager.getCacheSpace()
+            }
             val dlBytes = withContext(Dispatchers.IO) { downloadManager.getCacheSpace() }
             _audioCacheBytes.value = cacheBytes
             _downloadsBytes.value = dlBytes
@@ -829,6 +831,7 @@ class SettingsViewModel @Inject constructor(
     fun clearAudioCache(onComplete: () -> Unit = {}) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
+                mediaCacheManager.clearAll()
                 audioCacheManager.clearAll()
             }
             refreshCacheSize()
@@ -849,6 +852,7 @@ class SettingsViewModel @Inject constructor(
     fun clearCache() {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
+                mediaCacheManager.clearAll()
                 audioCacheManager.clearAll()
                 downloadManager.clearAll()
             }

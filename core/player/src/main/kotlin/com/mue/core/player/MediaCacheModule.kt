@@ -16,6 +16,8 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.offline.DownloadManager as Media3DownloadManager
+import com.mue.core.database.AudioCacheDao
+import com.mue.core.database.AudioCacheEntity
 import com.mue.core.database.SongDao
 import com.mue.core.datastore.SettingsDataStore
 import dagger.Module
@@ -30,7 +32,37 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import javax.inject.Inject
 import javax.inject.Singleton
+
+@Singleton
+class CachePolicyRegistry @Inject constructor() {
+    private val forceCacheKeys = ConcurrentHashMap<String, Boolean>()
+    private val playCounts = ConcurrentHashMap<String, Int>()
+
+    fun markForceCache(songId: String) {
+        if (songId.isNotBlank()) {
+            forceCacheKeys[songId] = true
+        }
+    }
+
+    fun setPlayCount(songId: String, count: Int) {
+        if (songId.isNotBlank()) {
+            playCounts[songId] = count
+        }
+    }
+
+    fun shouldCache(songId: String?): Boolean {
+        if (songId.isNullOrBlank()) return false
+        if (forceCacheKeys[songId] == true) return true
+        return (playCounts[songId] ?: 0) >= 2
+    }
+
+    fun clear() {
+        forceCacheKeys.clear()
+        playCounts.clear()
+    }
+}
 
 @OptIn(UnstableApi::class)
 @Module
@@ -61,9 +93,34 @@ object MediaCacheModule {
         @ApplicationContext context: Context,
         databaseProvider: DatabaseProvider,
         evictor: DynamicLruCacheEvictor,
-        settingsDataStore: SettingsDataStore
+        settingsDataStore: SettingsDataStore,
+        audioCacheDao: AudioCacheDao
     ): SimpleCache {
         val cacheDir = File(context.cacheDir, "media_cache").apply { mkdirs() }
+        evictor.onResourceEvicted = { songId ->
+            cacheScope.launch {
+                runCatching { audioCacheDao.deleteBySongId(songId) }
+            }
+        }
+        evictor.onResourceTouched = { songId ->
+            cacheScope.launch {
+                runCatching { audioCacheDao.touch(songId) }
+            }
+        }
+        evictor.onResourceCached = { songId, cachedBytes ->
+            cacheScope.launch {
+                runCatching {
+                    audioCacheDao.insert(
+                        AudioCacheEntity(
+                            songId = songId,
+                            filePath = cacheDir.absolutePath,
+                            fileSize = cachedBytes,
+                            lastAccessedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+        }
         val simpleCache = SimpleCache(cacheDir, evictor, databaseProvider)
         cacheScope.launch {
             settingsDataStore.cacheLimitMbFlow.collect { mb ->
@@ -88,30 +145,45 @@ object MediaCacheModule {
     @Provides
     @Singleton
     fun provideCacheDataSourceFactory(
+        @ApplicationContext context: Context,
         simpleCache: SimpleCache,
         upstreamFactory: DataSource.Factory,
-        songDao: SongDao
+        songDao: SongDao,
+        audioCacheDao: AudioCacheDao,
+        cachePolicyRegistry: CachePolicyRegistry
     ): CacheDataSource.Factory {
+        val cacheDirPath = File(context.cacheDir, "media_cache").absolutePath
         return CacheDataSource.Factory()
             .setCache(simpleCache)
             .setUpstreamDataSourceFactory(upstreamFactory)
-            .setCacheWriteDataSinkFactory(ConditionalCacheDataSinkFactory(simpleCache, songDao, cacheScope))
+            .setCacheWriteDataSinkFactory(
+                ConditionalCacheDataSinkFactory(
+                    cache = simpleCache,
+                    songDao = songDao,
+                    audioCacheDao = audioCacheDao,
+                    cachePolicyRegistry = cachePolicyRegistry,
+                    cacheDirPath = cacheDirPath,
+                    cacheScope = cacheScope
+                )
+            )
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
     private class ConditionalCacheDataSinkFactory(
         private val cache: Cache,
         private val songDao: SongDao,
+        private val audioCacheDao: AudioCacheDao,
+        private val cachePolicyRegistry: CachePolicyRegistry,
+        private val cacheDirPath: String,
         private val cacheScope: CoroutineScope
     ) : DataSink.Factory {
-        private val playCounts = ConcurrentHashMap<String, Int>()
 
         init {
             cacheScope.launch {
                 runCatching {
                     songDao.getTop21MostPlayed().collect { songs ->
                         for (song in songs) {
-                            playCounts[song.id] = song.playCount
+                            cachePolicyRegistry.setPlayCount(song.id, song.playCount)
                         }
                     }
                 }
@@ -122,19 +194,19 @@ object MediaCacheModule {
             return object : DataSink {
                 private val delegate = CacheDataSink(cache, CacheDataSink.DEFAULT_FRAGMENT_SIZE)
                 private var shouldCache = false
+                private var currentKey: String? = null
 
                 override fun open(dataSpec: DataSpec) {
                     val key = dataSpec.key
-                    val playCount = if (!key.isNullOrBlank()) {
-                        playCounts[key] ?: 0.also {
-                            cacheScope.launch {
-                                runCatching { songDao.getPlayCount(key) }.getOrNull()?.let { count ->
-                                    playCounts[key] = count
-                                }
+                    currentKey = key
+                    shouldCache = cachePolicyRegistry.shouldCache(key)
+                    if (!shouldCache && !key.isNullOrBlank()) {
+                        cacheScope.launch {
+                            runCatching { songDao.getPlayCount(key) }.getOrNull()?.let { count ->
+                                cachePolicyRegistry.setPlayCount(key, count)
                             }
                         }
-                    } else 0
-                    shouldCache = playCount >= 2
+                    }
                     if (shouldCache) {
                         delegate.open(dataSpec)
                     }
@@ -149,7 +221,26 @@ object MediaCacheModule {
                 override fun close() {
                     if (shouldCache) {
                         delegate.close()
+                        val key = currentKey
+                        if (!key.isNullOrBlank()) {
+                            cacheScope.launch {
+                                runCatching {
+                                    val cachedBytes = cache.getCachedSpans(key).sumOf { it.length }
+                                    if (cachedBytes > 0L) {
+                                        audioCacheDao.insert(
+                                            AudioCacheEntity(
+                                                songId = key,
+                                                filePath = cacheDirPath,
+                                                fileSize = cachedBytes,
+                                                lastAccessedAt = System.currentTimeMillis()
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
+                    currentKey = null
                 }
             }
         }

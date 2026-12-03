@@ -3,6 +3,7 @@ package com.mue.feature.player
 import android.content.Intent
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
@@ -30,16 +31,21 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
-import com.mue.core.design.PureWhite
+import com.mue.core.design.FrostedOverlay
+import com.mue.core.design.LayoutTokens
 import com.mue.core.design.applePressEffect
-import com.mue.core.design.liquidGlass
+import com.mue.core.design.chromeBorderColor
+import com.mue.core.design.chromeShadowColor
+import com.mue.core.design.chromeSurfaceColor
 import com.mue.core.design.sharedArtworkElement
 import dev.chrisbanes.haze.HazeState
 import com.mue.core.model.Track
@@ -62,6 +68,7 @@ fun MiniPlayer(
     track: Track? = null,
     onShare: ((Track) -> Unit)? = null,
     hazeState: HazeState? = null,
+    frostedEnabled: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -86,15 +93,35 @@ fun MiniPlayer(
     }
 
     val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+    val shape = RoundedCornerShape(16.dp)
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val chromeBg = chromeSurfaceColor(isLight)
+    val chromeRim = chromeBorderColor(isLight)
+    val chromeElevShadow = chromeShadowColor(isLight)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
+            .padding(bottom = LayoutTokens.MiniPlayerBottomGap)
             .applePressEffect()
-            .liquidGlass(hazeState = hazeState, shape = RoundedCornerShape(16.dp))
+            .shadow(
+                elevation = 8.dp,
+                shape = shape,
+                ambientColor = chromeElevShadow,
+                spotColor = chromeElevShadow
+            )
+            .clip(shape)
+            .background(chromeBg)
+            .border(1.dp, chromeRim, shape)
             .clickable(onClick = onClick)
     ) {
+        FrostedOverlay(
+            enabled = frostedEnabled && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S,
+            shape = shape,
+            modifier = Modifier.matchParentSize(),
+            hazeState = hazeState
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()

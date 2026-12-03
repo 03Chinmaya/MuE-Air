@@ -40,7 +40,13 @@ import com.mue.core.design.MutedGrey
 import com.mue.core.design.PureBlack
 import com.mue.core.design.PureWhite
 import com.mue.core.design.SfIcons
+import com.mue.core.model.Track
 import java.util.Locale
+
+private data class CollectionTrackItem(
+    val track: Track,
+    val fileSize: Long
+)
 
 @Composable
 fun DownloadsScreen(
@@ -49,7 +55,52 @@ fun DownloadsScreen(
     viewModel: LibraryViewModel = hiltViewModel()
 ) {
     val downloads by viewModel.downloadedSongs.collectAsStateWithLifecycle()
-    val domainQueue = downloads.map { it.toTrack() }
+    val items = downloads.map { CollectionTrackItem(it.toTrack(), it.fileSize) }
+    MediaCollectionListScreen(
+        title = "Downloads",
+        emptyTitle = "No Downloaded Tracks",
+        emptySubtitle = "Downloaded songs will be saved here for offline playback with zero latency.",
+        items = items,
+        onBack = onBack,
+        onTrackClick = { item, queue ->
+            viewModel.playTrack(item.track, queue, source = "Downloads")
+        },
+        modifier = modifier
+    )
+}
+
+@Composable
+fun CachedSongsScreen(
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    viewModel: LibraryViewModel = hiltViewModel()
+) {
+    val cached by viewModel.cachedTracks.collectAsStateWithLifecycle()
+    val items = cached.map { CollectionTrackItem(it.track, it.fileSize) }
+    MediaCollectionListScreen(
+        title = "Cached Songs",
+        emptyTitle = "No Cached Songs",
+        emptySubtitle = "Songs played from Search or replayed from Home are cached here automatically (LRU).",
+        items = items,
+        onBack = onBack,
+        onTrackClick = { item, queue ->
+            viewModel.playTrack(item.track, queue, source = "Cached Songs")
+        },
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun MediaCollectionListScreen(
+    title: String,
+    emptyTitle: String,
+    emptySubtitle: String,
+    items: List<CollectionTrackItem>,
+    onBack: () -> Unit,
+    onTrackClick: (CollectionTrackItem, List<Track>) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val domainQueue = items.map { it.track }
 
     Column(
         modifier = modifier
@@ -81,20 +132,20 @@ fun DownloadsScreen(
             Spacer(modifier = Modifier.width(12.dp))
             Column {
                 Text(
-                    text = "Downloads",
+                    text = title,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = PureWhite
                 )
                 Text(
-                    text = "${downloads.size} tracks",
+                    text = "${items.size} tracks",
                     style = MaterialTheme.typography.bodySmall,
                     color = MutedGrey
                 )
             }
         }
 
-        if (downloads.isEmpty()) {
+        if (items.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -103,14 +154,14 @@ fun DownloadsScreen(
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = "No Downloaded Tracks",
+                        text = emptyTitle,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = PureWhite
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Downloaded songs will be saved here for offline playback with zero latency.",
+                        text = emptySubtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = MutedGrey,
                         fontSize = 13.sp
@@ -123,16 +174,14 @@ fun DownloadsScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                itemsIndexed(downloads, key = { _, d -> d.songId }) { index, item ->
+                itemsIndexed(items, key = { _, item -> item.track.id }) { _, item ->
                     val sizeStr = formatFileSize(item.fileSize)
-                    val subtitle = if (sizeStr.isNotEmpty()) "${item.artist} • $sizeStr" else item.artist
+                    val subtitle = if (sizeStr.isNotEmpty()) "${item.track.artist} • $sizeStr" else item.track.artist
                     ListRow(
-                        title = item.title,
+                        title = item.track.title,
                         subtitle = subtitle,
-                        artworkUrl = item.artworkUrl,
-                        onClick = {
-                            viewModel.playTrack(item.toTrack(), domainQueue, source = "Downloads")
-                        }
+                        artworkUrl = item.track.artworkUrl,
+                        onClick = { onTrackClick(item, domainQueue) }
                     )
                 }
             }

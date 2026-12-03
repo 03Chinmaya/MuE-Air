@@ -42,6 +42,7 @@ import com.mue.feature.artist.ArtistVideosScreen
 import com.mue.feature.auth.AuthChoiceScreen
 import com.mue.feature.home.HomeScreen
 import com.mue.feature.library.CollectionDetailScreen
+import com.mue.feature.library.CachedSongsScreen
 import com.mue.feature.library.DownloadsScreen
 import com.mue.feature.library.HistoryScreen
 import com.mue.feature.library.ImportPlaylistScreen
@@ -115,7 +116,7 @@ fun MuENavHost(
                 MuELayout(
                     navController = navController,
                     isImmersive = isLtImmersive,
-                    miniPlayer = { layoutHazeState ->
+                    miniPlayer = { layoutHazeState, frostedEnabled ->
                         AnimatedVisibility(
                             visible = showMiniPlayer && !showFullPlayer,
                             enter = fadeIn(animationSpec = tween(200)),
@@ -138,7 +139,8 @@ fun MuENavHost(
                                         youtubeVideoId = track.youtubeVideoId,
                                         track = track,
                                         onShare = { trackToShare -> viewModel.shareTrack(trackToShare, context) },
-                                        hazeState = layoutHazeState
+                                        hazeState = layoutHazeState,
+                                        frostedEnabled = frostedEnabled
                                     )
                                 }
                             }
@@ -259,7 +261,7 @@ fun MuENavHost(
                             }
                             composable("library/cached") {
                                 CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides this@composable) {
-                                    DownloadsScreen(onBack = { navController.popBackStack() })
+                                    CachedSongsScreen(onBack = { navController.popBackStack() })
                                 }
                             }
                             composable("library/local_files") {
@@ -360,7 +362,8 @@ fun MuENavHost(
                                         onBack = { navController.popBackStack() },
                                         onNavigateToAlbum = { albumId -> navController.navigate("album/$albumId") },
                                         onNavigateToAllSongs = { navController.navigate("artist/$artistId/songs") },
-                                        onNavigateToAllVideos = { navController.navigate("artist/$artistId/videos") }
+                                        onNavigateToAllVideos = { navController.navigate("artist/$artistId/videos") },
+                                        onNavigateToPlaylist = { id -> navController.navigate("playlist/$id") }
                                     )
                                 }
                             }

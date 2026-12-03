@@ -55,10 +55,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import com.mue.core.design.CoverCard
 import com.mue.core.design.DarkGrey
 import com.mue.core.design.MutedGrey
 import com.mue.core.design.PureBlack
 import com.mue.core.design.PureWhite
+import com.mue.core.design.SectionHeader
 import com.mue.core.design.VideoCarouselCard
 import com.mue.core.design.applePressEffect
 import com.mue.core.design.liquidGlass
@@ -70,11 +72,13 @@ fun ArtistProfileScreen(
     onNavigateToAlbum: (String) -> Unit = {},
     onNavigateToAllSongs: () -> Unit = {},
     onNavigateToAllVideos: () -> Unit = {},
+    onNavigateToPlaylist: (String) -> Unit = {},
     viewModel: ArtistViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val videos by viewModel.videos.collectAsStateWithLifecycle()
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
 
     Box(
         modifier = Modifier
@@ -505,72 +509,121 @@ fun ArtistProfileScreen(
                         }
                     }
 
-                    // Discography / Albums Section
-                    if (artist.albums.isNotEmpty()) {
+                    // Partitioned Discography: Albums, Singles & EPs, Playlists
+                    val (fullAlbums, singlesAndEps) = ArtistResolutionHelper.partitionAlbums(artist.albums)
+
+                    if (fullAlbums.isNotEmpty()) {
                         item(key = "albums_header") {
-                            Text(
-                                text = "Albums & Singles",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = PureWhite,
-                                modifier = Modifier.padding(start = 20.dp, top = 24.dp, bottom = 12.dp)
+                            SectionHeader(
+                                title = "Albums",
+                                onSeeAllClick = null,
+                                horizontalPadding = 20.dp
                             )
                         }
-
                         item(key = "albums_carousel") {
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 20.dp),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                items(artist.albums, key = { it.id }) { album ->
-                                    Column(
-                                        modifier = Modifier
-                                            .width(130.dp)
-                                            .applePressEffect()
-                                            .clickable { onNavigateToAlbum(album.id) }
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .aspectRatio(1f)
-                                                .clip(RoundedCornerShape(14.dp))
-                                                .background(DarkGrey),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (!album.artworkUrl.isNullOrBlank()) {
-                                                AsyncImage(
-                                                    model = ImageRequest.Builder(LocalContext.current)
-                                                        .data(album.artworkUrl)
-                                                        .crossfade(true)
-                                                        .build(),
-                                                    contentDescription = album.title,
-                                                    modifier = Modifier.fillMaxSize(),
-                                                    contentScale = ContentScale.Crop
-                                                )
-                                            }
-                                        }
+                                items(fullAlbums, key = { "album_${it.id}" }) { album ->
+                                    CoverCard(
+                                        title = album.title,
+                                        subtitle = album.year ?: "Album",
+                                        artworkUrl = album.artworkUrl,
+                                        onClick = { onNavigateToAlbum(album.id) },
+                                        modifier = Modifier.size(150.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
 
-                                        Spacer(modifier = Modifier.height(8.dp))
-
-                                        Text(
-                                            text = album.title,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = PureWhite,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-
-                                        val albumYear = album.year
-                                        if (!albumYear.isNullOrBlank()) {
-                                            Text(
-                                                text = albumYear,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MutedGrey
-                                            )
-                                        }
+                    if (singlesAndEps.isNotEmpty()) {
+                        item(key = "singles_eps_header") {
+                            SectionHeader(
+                                title = "Singles & EPs",
+                                onSeeAllClick = null,
+                                horizontalPadding = 20.dp
+                            )
+                        }
+                        item(key = "singles_eps_carousel") {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 20.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(singlesAndEps, key = { "single_ep_${it.id}" }) { item ->
+                                    val badge = when (item.type?.lowercase()) {
+                                        "ep" -> "EP"
+                                        "single" -> "SINGLE"
+                                        else -> null
                                     }
+                                    CoverCard(
+                                        title = item.title,
+                                        subtitle = item.year ?: (badge ?: "Single"),
+                                        artworkUrl = item.artworkUrl,
+                                        onClick = { onNavigateToAlbum(item.id) },
+                                        modifier = Modifier.size(150.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (playlists.isNotEmpty()) {
+                        item(key = "playlists_header") {
+                            SectionHeader(
+                                title = "Playlists",
+                                onSeeAllClick = null,
+                                horizontalPadding = 20.dp
+                            )
+                        }
+                        item(key = "playlists_carousel") {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 20.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(playlists, key = { "playlist_${it.id}" }) { playlist ->
+                                    CoverCard(
+                                        title = playlist.title,
+                                        subtitle = playlist.author ?: artist.name,
+                                        artworkUrl = playlist.artworkUrl,
+                                        onClick = { onNavigateToPlaylist(playlist.id) },
+                                        modifier = Modifier.size(150.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Videos Section (unlocks ArtistVideosScreen)
+                    if (videos.isNotEmpty()) {
+                        item(key = "videos_header") {
+                            SectionHeader(
+                                title = "Videos",
+                                onSeeAllClick = onNavigateToAllVideos,
+                                horizontalPadding = 20.dp
+                            )
+                        }
+                        item(key = "videos_carousel") {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 20.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(
+                                    items = videos.take(10),
+                                    key = { "artist_video_${it.videoId ?: it.id ?: it.hashCode()}" }
+                                ) { v ->
+                                    CoverCard(
+                                        title = v.title ?: v.name ?: "Video",
+                                        subtitle = v.channelName ?: v.artist ?: artist.name,
+                                        artworkUrl = v.thumbnail ?: v.artworkUrl,
+                                        onClick = { onNavigateToAllVideos() },
+                                        modifier = Modifier.size(150.dp)
+                                    )
                                 }
                             }
                         }

@@ -8,9 +8,10 @@ object QuickPicksBackfiller {
     fun backfill(
         current: List<Track>,
         candidates: List<Track>,
-        targetSize: Int = 21
+        targetSize: Int = 21,
+        trendingFallback: List<Track> = emptyList()
     ): List<Track> {
-        if (current.size >= targetSize || candidates.isEmpty()) return current
+        if (current.size >= targetSize) return current
 
         val existingIds = current.map { it.id }.toSet()
         val existingKeys = current.map { TrackDeduplicator.dedupeKey(it) }.toSet()
@@ -28,7 +29,11 @@ object QuickPicksBackfiller {
             }
             .take(needed)
 
-        return current + added
+        val merged = current + added
+        if (merged.isEmpty() && trendingFallback.isNotEmpty()) {
+            return trendingFallback.take(10)
+        }
+        return merged
     }
 }
 

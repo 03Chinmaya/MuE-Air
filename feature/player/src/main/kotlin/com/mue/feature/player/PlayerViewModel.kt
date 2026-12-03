@@ -70,6 +70,42 @@ class PlayerViewModel @Inject constructor(
     fun restoreUserQueueItem(track: Track, index: Int) {
         playerController.restoreUserQueueItem(track, index)
     }
+
+    data class QueueCounts(
+        val total: Int,
+        val contextCount: Int,
+        val userCount: Int,
+        val autoplayCount: Int
+    )
+
+    val queueCounts: StateFlow<QueueCounts> = tieredQueue
+        .map { tq ->
+            QueueCounts(
+                total = tq.context.items.size + tq.user.items.size + tq.autoplay.items.size,
+                contextCount = tq.context.items.size,
+                userCount = tq.user.items.size,
+                autoplayCount = tq.autoplay.items.size
+            )
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), QueueCounts(0, 0, 0, 0))
+
+    fun clearQueue() {
+        playerController.clearQueue()
+    }
+
+    fun moveUserQueueItem(from: Int, to: Int) {
+        playerController.moveUserQueueItem(from, to)
+    }
+
+    val topUpRetryExhausted: StateFlow<Boolean> = playerController.topUpRetryExhausted
+
+    fun retryQueueTopUp() {
+        playerController.checkAndPrefetchQueuePublic()
+    }
+
+    fun startRadioFromCurrent() {
+        playerController.startRadioFromCurrent()
+    }
     val audioRoute: StateFlow<String> = playerController.audioRoute
     val playingFrom: StateFlow<String> = playerController.playingFrom
     val sleepTimerMinutes: StateFlow<Int?> = playerController.sleepTimerMinutes
@@ -82,32 +118,13 @@ class PlayerViewModel @Inject constructor(
             if (trackId.isNullOrBlank()) {
                 flowOf(false)
             } else {
-                libraryDao.isSongLiked(trackId)
+                playerController.isLiked(trackId)
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     fun toggleLike(track: Track) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val currentlyLiked = libraryDao.isSongLiked(track.id).first()
-            if (currentlyLiked) {
-                libraryDao.deleteLikedSong(track.id)
-            } else {
-                libraryDao.insertLikedSong(
-                    LikedSongEntity(
-                        songId = track.id,
-                        title = track.title,
-                        artist = track.artist,
-                        album = track.album,
-                        artworkUrl = track.artworkUrl,
-                        durationMs = track.durationMs,
-                        provider = track.provider.name,
-                        likedAt = System.currentTimeMillis(),
-                        isDirty = true
-                    )
-                )
-            }
-        }
+        playerController.toggleLike(track.id)
     }
 
     fun setPlaybackSpeed(speed: Float) {

@@ -6,9 +6,16 @@ import kotlinx.serialization.json.Json
 
 const val MAX_QUEUE_SIZE = 100
 
+/**
+ * YTM-style tiered queue model:
+ * - [Context] = continuous seed-generated radio flow (or active album/playlist context)
+ * - [User] = explicit user overrides (Play Next / Add to Queue)
+ * - [Autoplay] = deprecated legacy tier (kept for snapshot backward compatibility; always empty in new sessions)
+ */
 sealed interface QueueTier {
     data class Context(val items: List<Track>, val origin: String) : QueueTier
     data class User(val items: List<Track>) : QueueTier
+    @Deprecated("Autoplay is merged into Context radio flow; kept only for snapshot backward compatibility.")
     data class Autoplay(val items: List<Track>) : QueueTier
 }
 
@@ -21,7 +28,23 @@ data class TieredQueue(
 ) {
     enum class Tier { CONTEXT, USER, AUTOPLAY }
 
-    fun toFlatList(): List<Track> = context.items + user.items + autoplay.items
+    fun toFlatList(): List<Track> = when (currentTier) {
+        Tier.CONTEXT -> {
+            if (context.items.isEmpty()) {
+                user.items + autoplay.items
+            } else {
+                val splitIdx = currentIndex.coerceIn(0, context.items.lastIndex)
+                context.items.subList(0, splitIdx + 1) +
+                    user.items +
+                    context.items.subList(splitIdx + 1, context.items.size) +
+                    autoplay.items
+            }
+        }
+        Tier.USER -> {
+            user.items + context.items + autoplay.items
+        }
+        Tier.AUTOPLAY -> context.items + user.items + autoplay.items
+    }
 }
 
 @Serializable
@@ -40,17 +63,26 @@ data class TieredQueueSnapshot(
         val cappedContext = contextItems.take(MAX_QUEUE_SIZE)
         val cappedUser = userItems.take(MAX_QUEUE_SIZE)
         val cappedAutoplay = autoplayItems.take(MAX_QUEUE_SIZE)
-        val activeItems = when (parsedTier) {
-            TieredQueue.Tier.CONTEXT -> cappedContext
+        val (resolvedContext, resolvedAutoplay, resolvedTier) = if (cappedContext.isEmpty() && cappedAutoplay.isNotEmpty()) {
+            Triple(
+                cappedAutoplay,
+                emptyList(),
+                if (parsedTier == TieredQueue.Tier.AUTOPLAY) TieredQueue.Tier.CONTEXT else parsedTier
+            )
+        } else {
+            Triple(cappedContext, cappedAutoplay, parsedTier)
+        }
+        val activeItems = when (resolvedTier) {
+            TieredQueue.Tier.CONTEXT -> resolvedContext
             TieredQueue.Tier.USER -> cappedUser
-            TieredQueue.Tier.AUTOPLAY -> cappedAutoplay
+            TieredQueue.Tier.AUTOPLAY -> resolvedAutoplay
         }
         val safeIndex = if (activeItems.isNotEmpty()) currentIndex.coerceIn(0, activeItems.lastIndex) else 0
         return TieredQueue(
-            context = QueueTier.Context(items = cappedContext, origin = safeOrigin),
+            context = QueueTier.Context(items = resolvedContext, origin = safeOrigin),
             user = QueueTier.User(items = cappedUser),
-            autoplay = QueueTier.Autoplay(items = cappedAutoplay),
-            currentTier = parsedTier,
+            autoplay = QueueTier.Autoplay(items = resolvedAutoplay),
+            currentTier = resolvedTier,
             currentIndex = safeIndex
         )
     }

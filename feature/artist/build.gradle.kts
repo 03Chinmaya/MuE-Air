@@ -19,6 +19,11 @@ android {
         jvmTarget = "17"
     }
     buildFeatures { compose = true }
+    testOptions {
+        unitTests.all {
+            it.useJUnitPlatform()
+        }
+    }
 }
 
 dependencies {
@@ -46,4 +51,7 @@ dependencies {
     implementation(libs.hilt.navigation.compose)
 
     testImplementation(project(":core:testing"))
+    testImplementation(libs.junit.jupiter)
+    testImplementation(libs.mockk)
+    testImplementation(libs.kotlinx.coroutines.test)
 }

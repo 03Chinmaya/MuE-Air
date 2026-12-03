@@ -4,6 +4,7 @@ import com.mue.core.database.FollowedArtistDao
 import com.mue.core.database.FollowedArtistEntity
 import com.mue.core.network.ArtistApiClient
 import com.mue.core.network.ArtistDetailDto
+import com.mue.core.network.ArtistPlaylistDto
 import com.mue.core.network.ArtistVideoDto
 import kotlinx.coroutines.flow.Flow
 import javax.inject.Inject
@@ -20,6 +21,10 @@ class ArtistService @Inject constructor(
 
     suspend fun getArtistVideos(artistId: String): Result<List<ArtistVideoDto>> {
         return artistApiClient.getArtistVideos(artistId)
+    }
+
+    suspend fun getArtistPlaylists(artistId: String): Result<List<ArtistPlaylistDto>> {
+        return artistApiClient.getArtistPlaylists(artistId)
     }
 
     fun isFollowing(artistId: String): Flow<Boolean> {

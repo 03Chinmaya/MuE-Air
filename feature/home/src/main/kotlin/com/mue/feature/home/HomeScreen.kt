@@ -325,13 +325,6 @@ private fun HomeSectionSlot(
     val resolved = section ?: return
 
     when (resolved.type) {
-        "CONTINUE" -> ContinueListeningSection(
-            title = resolved.title,
-            tracks = resolved.items,
-            onTrackClick = { track -> onTrackClick(track, resolved.items, "Continue listening") },
-            onPlayNext = { track -> viewModel.playNextInUserQueue(track) },
-            onAddToQueue = { track -> viewModel.addToUserQueue(track) }
-        )
         "QUICK_PICKS" -> QuickPicksSection(
             tracks = resolved.items,
             skeletonState = resolved.skeletonState,
@@ -356,46 +349,6 @@ private fun HomeSectionSlot(
                 }
             }
         )
-    }
-}
-
-@Composable
-private fun ContinueListeningSection(
-    title: String,
-    tracks: List<Track>,
-    onTrackClick: (Track) -> Unit,
-    onPlayNext: ((Track) -> Unit)? = null,
-    onAddToQueue: ((Track) -> Unit)? = null
-) {
-    if (tracks.isEmpty()) return
-    Column(modifier = Modifier.padding(bottom = 8.dp)) {
-        SectionHeader(title = title)
-        val columns = remember(tracks) { tracks.take(10).chunked(3) }
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            itemsIndexed(columns, key = { _, col -> "cont_${col.first().id}" }) { colIdx, columnTracks ->
-                Column(
-                    modifier = Modifier.fillParentMaxWidth(0.85f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    columnTracks.forEachIndexed { rowIdx, track ->
-                        com.mue.core.design.BitChordTrackRow(
-                            title = track.title,
-                            artist = track.artist,
-                            artworkUrl = track.artworkUrl,
-                            index = colIdx * 3 + rowIdx,
-                            isPlaying = false,
-                            showIndex = false,
-                            onPlay = { onTrackClick(track) },
-                            onPlayNext = onPlayNext?.let { fn -> { fn(track) } },
-                            onAddToQueue = onAddToQueue?.let { fn -> { fn(track) } }
-                        )
-                    }
-                }
-            }
-        }
     }
 }
 

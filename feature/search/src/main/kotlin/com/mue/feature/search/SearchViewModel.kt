@@ -1357,6 +1357,12 @@ class SearchViewModel @Inject constructor(
         }
     }
 
+    fun removeHistoryItem(item: SearchHistoryItem) {
+        viewModelScope.launch {
+            searchHistoryRepository.removeItem(item.type, item.id)
+        }
+    }
+
     fun clearHistory() {
         viewModelScope.launch {
             searchHistoryRepository.clearHistory()

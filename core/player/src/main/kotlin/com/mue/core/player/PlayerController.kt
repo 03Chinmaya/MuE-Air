@@ -24,8 +24,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import com.mue.core.common.storage.AudioCacheManager
 import com.mue.core.database.LibraryDao
+import com.mue.core.database.LikedSongEntity
 import com.mue.core.database.PlaybackHistoryEntity
 import com.mue.core.database.SongDao
+import com.mue.core.database.SongEntity
 import com.mue.core.datastore.SettingsDataStore
 import com.mue.core.model.MAX_QUEUE_SIZE
 import com.mue.core.model.PlaybackState
@@ -43,9 +45,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -69,7 +73,8 @@ class PlayerController @Inject constructor(
     private val settingsDataStore: SettingsDataStore,
     private val queueRecommendationEngine: QueueRecommendationEngine,
     private val streamUrlResolver: StreamUrlResolver,
-    private val trackMatcher: TrackMatcher
+    private val trackMatcher: TrackMatcher,
+    private val cachePolicyRegistry: CachePolicyRegistry
 ) {
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
@@ -211,18 +216,39 @@ class PlayerController @Inject constructor(
             }
             TieredQueue.Tier.AUTOPLAY -> {
                 val track = tq.autoplay.items.getOrNull(index) ?: return
-                val pivotedContext = tq.autoplay.items.drop(index)
                 _tieredQueue.value = tq.copy(
-                    context = QueueTier.Context(pivotedContext, "Autoplay Radio"),
-                    autoplay = QueueTier.Autoplay(emptyList()),
-                    currentTier = TieredQueue.Tier.CONTEXT,
-                    currentIndex = 0
+                    currentTier = TieredQueue.Tier.AUTOPLAY,
+                    currentIndex = index
                 )
                 syncFlatQueueFromTiered()
                 schedulePersist()
                 playTrack(track, preserveTieredQueue = true)
             }
         }
+    }
+
+    fun clearQueue() {
+        topUpRetryAttempt = 0
+        _topUpRetryExhausted.value = false
+        topUpRetryJob?.cancel()
+        _tieredQueue.value = TieredQueue()
+        _queue.value = emptyList()
+        exoPlayer.clearMediaItems()
+        _state.value = _state.value.copy(
+            currentTrack = null,
+            queue = emptyList(),
+            isPlaying = false
+        )
+        schedulePersist(0L)
+    }
+
+    fun moveUserQueueItem(from: Int, to: Int) {
+        val currentTq = _tieredQueue.value
+        val updatedTq = QueueMutationHelper.moveUserQueueItem(currentTq, from, to) ?: return
+        if (updatedTq == currentTq) return
+        _tieredQueue.value = updatedTq
+        syncFlatQueueFromTiered()
+        schedulePersist()
     }
 
     private val shuffleStrategy = QueueShuffleStrategy()
@@ -325,6 +351,12 @@ class PlayerController @Inject constructor(
     private var currentHistoryId: String? = null
     private var currentTrackStartTime: Long = 0L
     private var isResolvingRadio: Boolean = false
+    private var topUpRetryAttempt: Int = 0
+    private var topUpRetryJob: kotlinx.coroutines.Job? = null
+    private val _topUpRetryExhausted = MutableStateFlow(false)
+    val topUpRetryExhausted: StateFlow<Boolean> = _topUpRetryExhausted.asStateFlow()
+    private val MAX_TOPUP_RETRY = 3
+    private val TOPUP_BACKOFF_MS = longArrayOf(2_000L, 5_000L, 12_000L)
     private var hasTriggered80PercentPrefetch: Boolean = false
     @Volatile
     private var hasTriggeredVideoIdResolve: Boolean = false
@@ -497,6 +529,18 @@ class PlayerController @Inject constructor(
         }
     }
 
+    fun checkAndPrefetchQueuePublic() {
+        topUpRetryAttempt = 0
+        _topUpRetryExhausted.value = false
+        topUpRetryJob?.cancel()
+        checkAndPrefetchQueue()
+    }
+
+    fun startRadioFromCurrent() {
+        val current = _state.value.currentTrack ?: return
+        playTrack(current, preserveTieredQueue = false)
+    }
+
     private fun checkAndPrefetchQueue() {
         val current = _state.value.currentTrack ?: return
         val currentQueue = _queue.value
@@ -507,11 +551,12 @@ class PlayerController @Inject constructor(
             currentQueue.size
         }
 
-        if (remainingCount < 3 && !isResolvingRadio) {
+        if (remainingCount < 5 && !isResolvingRadio) {
             isResolvingRadio = true
             _queuePrefetching.value = true
             scope.launch(Dispatchers.IO) {
                 val startMs = SystemClock.elapsedRealtime()
+                var fetchSucceeded = false
                 try {
                     val candidates = queueRecommendationEngine.generateRadioCandidates(
                         seedTrack = current,
@@ -519,18 +564,16 @@ class PlayerController @Inject constructor(
                         sessionTasteVector = sessionTasteVector
                     )
                     if (candidates.isNotEmpty()) {
+                        fetchSucceeded = true
+                        topUpRetryAttempt = 0
+                        _topUpRetryExhausted.value = false
+                        topUpRetryJob?.cancel()
                         withContext(Dispatchers.Main) {
-                            val newTracks = candidates.filter { candidate ->
-                                _queue.value.none { it.id == candidate.id }
-                            }
-                            if (newTracks.isNotEmpty()) {
-                                _tieredQueue.value = _tieredQueue.value.copy(
-                                    autoplay = QueueTier.Autoplay(
-                                        _tieredQueue.value.autoplay.items + newTracks
-                                    )
-                                )
+                            val updated = QueueMutationHelper.appendRadioTopUp(_tieredQueue.value, candidates)
+                            if (updated != _tieredQueue.value) {
+                                _tieredQueue.value = updated
                                 syncFlatQueueFromTiered()
-                                schedulePersist(delayMs = 2000L)
+                                persistPlaybackStateNow()
                             }
                         }
                     }
@@ -540,6 +583,26 @@ class PlayerController @Inject constructor(
                 } finally {
                     isResolvingRadio = false
                     _queuePrefetching.value = false
+                    if (!fetchSucceeded) {
+                        if (topUpRetryAttempt < MAX_TOPUP_RETRY) {
+                            val backoffMs = TOPUP_BACKOFF_MS[topUpRetryAttempt]
+                            topUpRetryAttempt++
+                            topUpRetryJob?.cancel()
+                            topUpRetryJob = scope.launch {
+                                delay(backoffMs)
+                                val cur = _state.value.currentTrack ?: return@launch
+                                val q = _queue.value
+                                val idx = q.indexOfFirst { it.id == cur.id }
+                                val rem = if (idx >= 0) q.size - 1 - idx else q.size
+                                if (rem < 5 && !isResolvingRadio) {
+                                    checkAndPrefetchQueue()
+                                }
+                            }
+                        } else {
+                            android.util.Log.w("QueueRecoEngine", "top-up exhausted retries")
+                            _topUpRetryExhausted.value = true
+                        }
+                    }
                 }
             }
         }
@@ -965,7 +1028,7 @@ class PlayerController @Inject constructor(
 
                         scope.launch(Dispatchers.IO) {
                             try {
-                                songDao.incrementPlayCount(matchedTrack.id)
+                                recordPlayForCaching(matchedTrack, _playingFrom.value, incrementCount = true)
                                 libraryDao.insertHistory(
                                     PlaybackHistoryEntity(
                                         id = newHistoryId,
@@ -1017,15 +1080,6 @@ class PlayerController @Inject constructor(
                             try {
                                 libraryDao.updateCompletion(histId, 100)
                             } catch (_: Exception) {}
-                        }
-                    }
-                    if (track != null) {
-                        scope.launch(Dispatchers.IO) {
-                            try {
-                                songDao.incrementPlayCount(track.id)
-                            } catch (_: Exception) {
-                                // Ignore failure in background
-                            }
                         }
                     }
                     if (sleepWhenTrackEnds) {
@@ -1130,12 +1184,11 @@ class PlayerController @Inject constructor(
             }
         }
 
-        if (!preserveTieredQueue && _tieredQueue.value.context.items.none { it.id == track.id }) {
-            _tieredQueue.value = _tieredQueue.value.copy(
-                context = QueueTier.Context(listOf(track), _playingFrom.value),
-                currentTier = TieredQueue.Tier.CONTEXT,
-                currentIndex = 0
-            )
+        if (!preserveTieredQueue) {
+            topUpRetryAttempt = 0
+            _topUpRetryExhausted.value = false
+            topUpRetryJob?.cancel()
+            _tieredQueue.value = QueueMutationHelper.clearOnSeed(track, _playingFrom.value)
             syncFlatQueueFromTiered()
             schedulePersist()
         } else if (_queue.value.none { it.id == track.id }) {
@@ -1161,9 +1214,13 @@ class PlayerController @Inject constructor(
         )
 
         scope.launch {
+            val playSource = _playingFrom.value
             val streamUrl = streamUrlResolver.resolve(track)
 
             if (!streamUrl.isNullOrBlank()) {
+                withContext(Dispatchers.IO) {
+                    recordPlayForCaching(track, playSource, incrementCount = initialPositionMs == 0L)
+                }
                 activeStreamUrl = streamUrl
                 hasTriggered80PercentPrefetch = false
                 val mediaItem = buildMediaItem(track, streamUrl)
@@ -1214,6 +1271,34 @@ class PlayerController @Inject constructor(
                 _state.value = _state.value.copy(isPlaying = false)
                 _playbackError.value = "Playback failed. Check your connection and retry."
             }
+        }
+    }
+
+    private suspend fun recordPlayForCaching(track: Track, source: String, incrementCount: Boolean) {
+        try {
+            songDao.insertIgnore(
+                SongEntity(
+                    id = track.id,
+                    title = track.title,
+                    artist = track.artist,
+                    album = track.album,
+                    artworkUrl = track.artworkUrl,
+                    durationMs = track.durationMs,
+                    provider = track.provider.name,
+                    playCount = 0,
+                    youtubeVideoId = track.youtubeVideoId,
+                    language = track.language
+                )
+            )
+            if (incrementCount) {
+                songDao.incrementPlayCount(track.id)
+            }
+            val updatedCount = songDao.getPlayCount(track.id) ?: 0
+            cachePolicyRegistry.setPlayCount(track.id, updatedCount)
+            if (source.equals("Search", ignoreCase = true)) {
+                cachePolicyRegistry.markForceCache(track.id)
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -1367,22 +1452,33 @@ class PlayerController @Inject constructor(
 
     fun playQueue(tracks: List<Track>, startIndex: Int = 0, source: String = "Unknown") {
         if (tracks.isEmpty()) return
+        topUpRetryAttempt = 0
+        _topUpRetryExhausted.value = false
+        topUpRetryJob?.cancel()
         _playingFrom.value = source
         val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
-        val tq = _tieredQueue.value
-        _tieredQueue.value = tq.copy(
+        _tieredQueue.value = TieredQueue(
             context = QueueTier.Context(tracks, source),
+            user = QueueTier.User(emptyList()),
+            autoplay = QueueTier.Autoplay(emptyList()),
             currentTier = TieredQueue.Tier.CONTEXT,
             currentIndex = safeIndex
         )
         syncFlatQueueFromTiered()
         schedulePersist()
-        playTrack(tracks[safeIndex])
+        playTrack(tracks[safeIndex], preserveTieredQueue = true)
     }
 
     fun removeFromQueue(trackId: String) {
-        _queue.value = _queue.value.filter { it.id != trackId }
-        _state.value = _state.value.copy(queue = _queue.value)
+        val (updatedTq, found) = QueueMutationHelper.removeTrack(_tieredQueue.value, trackId)
+        if (found) {
+            _tieredQueue.value = updatedTq
+            syncFlatQueueFromTiered()
+            schedulePersist()
+        } else {
+            _queue.value = _queue.value.filter { it.id != trackId }
+            _state.value = _state.value.copy(queue = _queue.value)
+        }
     }
 
     fun toggleShuffle() {
@@ -1406,6 +1502,59 @@ class PlayerController @Inject constructor(
             repeatMode = nextMode,
             isRepeatEnabled = nextMode != PlaybackRepeatMode.OFF
         )
+    }
+
+    private val _likedIds = MutableStateFlow<Set<String>>(emptySet())
+    val likedIds: StateFlow<Set<String>> = _likedIds.asStateFlow()
+
+    init {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                libraryDao.getLikedSongs().collect { songs ->
+                    _likedIds.value = songs.map { it.songId }.toSet()
+                }
+            }
+        }
+    }
+
+    fun isLiked(trackId: String): Flow<Boolean> = libraryDao.isSongLiked(trackId)
+
+    fun toggleLike(trackId: String) {
+        if (trackId.isBlank()) return
+        scope.launch(Dispatchers.IO) {
+            val currentlyLiked = libraryDao.isSongLiked(trackId).first()
+            if (currentlyLiked) {
+                libraryDao.deleteLikedSong(trackId)
+                _likedIds.value = _likedIds.value - trackId
+            } else {
+                val track = _state.value.currentTrack?.takeIf { it.id == trackId }
+                    ?: _queue.value.find { it.id == trackId }
+                val songEntity = if (track == null) songDao.getSongById(trackId) else null
+                val title = track?.title ?: songEntity?.title ?: ""
+                val artist = track?.artist ?: songEntity?.artist ?: ""
+                val album = track?.album ?: songEntity?.album ?: ""
+                val artworkUrl = track?.artworkUrl ?: songEntity?.artworkUrl
+                val durationMs = track?.durationMs ?: songEntity?.durationMs ?: 0L
+                val provider = track?.provider?.name ?: songEntity?.provider ?: ProviderId.JIOSAAVN.name
+                libraryDao.insertLikedSong(
+                    LikedSongEntity(
+                        songId = trackId,
+                        title = title,
+                        artist = artist,
+                        album = album,
+                        artworkUrl = artworkUrl,
+                        durationMs = durationMs,
+                        provider = provider,
+                        likedAt = System.currentTimeMillis(),
+                        isDirty = true
+                    )
+                )
+                _likedIds.value = _likedIds.value + trackId
+                if (artist.isNotBlank()) {
+                    sessionTasteVector = sessionTasteVector.like(artist)
+                }
+            }
+        }
     }
 
     fun skipToNext() {
@@ -1451,7 +1600,9 @@ class PlayerController @Inject constructor(
                 val currentIndex = if (current != null) q.indexOfFirst { it.id == current.id } else -1
                 if (currentIndex > 0) currentIndex - 1 else q.size - 1
             }
-            playTrack(q[prevIndex])
+            val prevTrack = q[prevIndex]
+            syncTieredPosition(prevTrack)
+            playTrack(prevTrack, preserveTieredQueue = true)
         } else if (exoPlayer.hasPreviousMediaItem()) {
             exoPlayer.seekToPreviousMediaItem()
         }
@@ -1587,16 +1738,25 @@ internal object QueuePersistenceHelper {
         val cappedContext = snapshot.contextItems.take(MAX_QUEUE_SIZE)
         val cappedUser = snapshot.userItems.take(MAX_QUEUE_SIZE)
         val cappedAutoplay = snapshot.autoplayItems.take(MAX_QUEUE_SIZE)
-        val activeItems = when (parsedTier) {
-            TieredQueue.Tier.CONTEXT -> cappedContext
+        val (resolvedContext, resolvedAutoplay, resolvedTier) = if (cappedContext.isEmpty() && cappedAutoplay.isNotEmpty()) {
+            Triple(
+                cappedAutoplay,
+                emptyList(),
+                if (parsedTier == TieredQueue.Tier.AUTOPLAY) TieredQueue.Tier.CONTEXT else parsedTier
+            )
+        } else {
+            Triple(cappedContext, cappedAutoplay, parsedTier)
+        }
+        val activeItems = when (resolvedTier) {
+            TieredQueue.Tier.CONTEXT -> resolvedContext
             TieredQueue.Tier.USER -> cappedUser
-            TieredQueue.Tier.AUTOPLAY -> cappedAutoplay
+            TieredQueue.Tier.AUTOPLAY -> resolvedAutoplay
         }
 
         if (activeItems.isEmpty() || snapshot.currentIndex !in activeItems.indices) {
             return TieredRestoreResult.Invalid(
                 reason = "index_out_of_bounds",
-                tier = parsedTier.name,
+                tier = resolvedTier.name,
                 index = snapshot.currentIndex,
                 ageDays = ageDays
             )
@@ -1604,12 +1764,12 @@ internal object QueuePersistenceHelper {
 
         val restored = TieredQueue(
             context = QueueTier.Context(
-                items = cappedContext,
+                items = resolvedContext,
                 origin = snapshot.source.ifBlank { "Restored" }
             ),
             user = QueueTier.User(items = cappedUser),
-            autoplay = QueueTier.Autoplay(items = cappedAutoplay),
-            currentTier = parsedTier,
+            autoplay = QueueTier.Autoplay(items = resolvedAutoplay),
+            currentTier = resolvedTier,
             currentIndex = snapshot.currentIndex
         )
         return TieredRestoreResult.Valid(
@@ -1617,5 +1777,132 @@ internal object QueuePersistenceHelper {
             currentTrack = activeItems[snapshot.currentIndex],
             ageDays = ageDays.coerceAtLeast(0L)
         )
+    }
+}
+
+/**
+ * Pure [TieredQueue] mutation helpers shared between [PlayerController] and unit tests.
+ */
+internal object QueueMutationHelper {
+
+    fun removeTrack(tq: TieredQueue, trackId: String): Pair<TieredQueue, Boolean> {
+        val userIdx = tq.user.items.indexOfFirst { it.id == trackId }
+        val contextIdx = tq.context.items.indexOfFirst { it.id == trackId }
+        val autoIdx = tq.autoplay.items.indexOfFirst { it.id == trackId }
+        if (userIdx < 0 && contextIdx < 0 && autoIdx < 0) return tq to false
+
+        val newUser = if (userIdx >= 0) tq.user.items.filterNot { it.id == trackId } else tq.user.items
+        val newContext = if (contextIdx >= 0) tq.context.items.filterNot { it.id == trackId } else tq.context.items
+        val newAuto = if (autoIdx >= 0) tq.autoplay.items.filterNot { it.id == trackId } else tq.autoplay.items
+
+        val removedIndexInCurrentTier = when (tq.currentTier) {
+            TieredQueue.Tier.USER -> userIdx
+            TieredQueue.Tier.CONTEXT -> contextIdx
+            TieredQueue.Tier.AUTOPLAY -> autoIdx
+        }
+        val newIndex = if (removedIndexInCurrentTier in 0 until tq.currentIndex) {
+            (tq.currentIndex - 1).coerceAtLeast(0)
+        } else {
+            tq.currentIndex
+        }
+
+        return tq.copy(
+            context = tq.context.copy(items = newContext),
+            user = tq.user.copy(items = newUser),
+            autoplay = tq.autoplay.copy(items = newAuto),
+            currentIndex = newIndex
+        ) to true
+    }
+
+    fun jumpToAutoplay(tq: TieredQueue, index: Int): Pair<TieredQueue, Track>? {
+        val track = tq.autoplay.items.getOrNull(index) ?: return null
+        return tq.copy(
+            currentTier = TieredQueue.Tier.AUTOPLAY,
+            currentIndex = index
+        ) to track
+    }
+
+    fun moveUserQueueItem(tq: TieredQueue, from: Int, to: Int): TieredQueue? {
+        val items = tq.user.items
+        if (from !in items.indices || to !in items.indices) return null
+        if (from == to) return tq
+
+        val mutable = items.toMutableList()
+        val moved = mutable.removeAt(from)
+        mutable.add(to, moved)
+
+        val updatedIndex = if (tq.currentTier == TieredQueue.Tier.USER) {
+            when {
+                tq.currentIndex == from -> to
+                from < tq.currentIndex && to >= tq.currentIndex -> tq.currentIndex - 1
+                from > tq.currentIndex && to <= tq.currentIndex -> tq.currentIndex + 1
+                else -> tq.currentIndex
+            }
+        } else {
+            tq.currentIndex
+        }
+
+        return tq.copy(
+            user = QueueTier.User(mutable),
+            currentIndex = updatedIndex
+        )
+    }
+
+    fun clearOnSeed(track: Track, origin: String): TieredQueue = TieredQueue(
+        context = QueueTier.Context(items = listOf(track), origin = origin),
+        user = QueueTier.User(emptyList()),
+        autoplay = QueueTier.Autoplay(emptyList()),
+        currentTier = TieredQueue.Tier.CONTEXT,
+        currentIndex = 0
+    )
+
+    fun appendRadioTopUp(tq: TieredQueue, candidates: List<Track>): TieredQueue {
+        if (candidates.isEmpty()) return tq
+        val existing = tq.context.items + tq.user.items + tq.autoplay.items
+        val existingIds = existing.map { it.id }.toMutableSet()
+        val existingKeys = existing.map { com.mue.core.providers.TrackDeduplicator.dedupeKey(it) }.toMutableSet()
+        val newTracks = candidates.filter { candidate ->
+            val key = com.mue.core.providers.TrackDeduplicator.dedupeKey(candidate)
+            existingIds.add(candidate.id) && existingKeys.add(key)
+        }
+        if (newTracks.isEmpty()) return tq
+        return tq.copy(
+            context = tq.context.copy(items = tq.context.items + newTracks)
+        )
+    }
+
+    fun shouldTriggerTopUp(tq: TieredQueue, currentTrackId: String?): Boolean {
+        val flat = tq.toFlatList()
+        if (flat.isEmpty()) return false
+        val idx = if (currentTrackId != null) flat.indexOfFirst { it.id == currentTrackId } else -1
+        val remaining = if (idx >= 0) flat.size - 1 - idx else flat.size
+        return remaining < 5
+    }
+}
+
+internal enum class EndOfQueueAction {
+    REPEAT_ONE,
+    SKIP_TO_NEXT,
+    PAUSE_AND_REWIND
+}
+
+internal object TopUpRetryHelper {
+    const val MAX_TOPUP_RETRY = 3
+    val TOPUP_BACKOFF_MS = longArrayOf(2_000L, 5_000L, 12_000L)
+
+    fun nextRetryDelayMs(attempt: Int): Long? {
+        return if (attempt in 0 until MAX_TOPUP_RETRY) TOPUP_BACKOFF_MS[attempt] else null
+    }
+
+    fun resolveEndOfQueueAction(
+        repeatMode: PlaybackRepeatMode,
+        queueSize: Int,
+        currentIndex: Int,
+        hasNextMediaItem: Boolean
+    ): EndOfQueueAction = when {
+        repeatMode == PlaybackRepeatMode.ONE -> EndOfQueueAction.REPEAT_ONE
+        repeatMode == PlaybackRepeatMode.ALL -> EndOfQueueAction.SKIP_TO_NEXT
+        currentIndex in 0 until queueSize - 1 || hasNextMediaItem -> EndOfQueueAction.SKIP_TO_NEXT
+        else -> EndOfQueueAction.PAUSE_AND_REWIND
     }
 }

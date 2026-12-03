@@ -37,8 +37,7 @@ class HomeCacheRepository @Inject constructor(
         const val MAX_TOTAL_TRACKS = 200
         private val EXCLUDED_SECTIONS = setOf(
             "quick_picks",
-            "imported_playlists",
-            "continue_listening"
+            "imported_playlists"
         )
     }
 

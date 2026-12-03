@@ -52,6 +52,10 @@ class SearchHistoryDedupTest {
             emit()
         }
 
+        override suspend fun deleteByTypeAndId(type: String, id: String) {
+            removeByKey(type, id)
+        }
+
         override suspend fun clear() {
             store.clear()
             emit()
@@ -137,5 +141,23 @@ class SearchHistoryDedupTest {
         assertEquals(20, rows.size)
         assertTrue(rows.any { it.type == "artist" && it.id == "UC1" })
         assertTrue(rows.none { it.type == "query" && it.id == "query 1" })
+    }
+
+    @Test
+    fun `T11 removeItem deletes only matching (type, id) row`() = runBlocking {
+        repo.addSearch("Mu Tumara", "query", id = "mu tumara")
+        repo.addSearch("Mu Tumara", "track", id = "vid1")
+        assertEquals(2, dao.allRows().size)
+
+        repo.removeItem(type = "track", id = "vid1")
+        val afterTrackRemove = dao.allRows()
+        assertEquals(1, afterTrackRemove.size)
+        assertEquals("query" to "mu tumara", afterTrackRemove.first().type to afterTrackRemove.first().id)
+
+        repo.addSearch("Mu Tumara", "track", id = "vid1")
+        repo.removeItem(type = "query", id = "mu tumara")
+        val afterQueryRemove = dao.allRows()
+        assertEquals(1, afterQueryRemove.size)
+        assertEquals("track" to "vid1", afterQueryRemove.first().type to afterQueryRemove.first().id)
     }
 }

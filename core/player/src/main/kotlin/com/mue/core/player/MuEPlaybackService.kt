@@ -6,24 +6,32 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import com.mue.core.datastore.SettingsDataStore
 import com.mue.core.player.notification.MuEMediaNotificationProvider
+import com.mue.core.player.notification.NotificationCustomActions
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -102,22 +110,47 @@ class MuEPlaybackService : MediaSessionService() {
                     .add(Player.COMMAND_SET_REPEAT_MODE)
                     .build()
 
-                val shuffleButton = CommandButton.Builder()
-                    .setDisplayName("Shuffle")
-                    .setIconResId(androidx.media3.session.R.drawable.media3_icon_shuffle_on)
-                    .setPlayerCommand(Player.COMMAND_SET_SHUFFLE_MODE)
+                val sessionCommands = connectionResult.availableSessionCommands.buildUpon()
+                    .add(SessionCommand(NotificationCustomActions.ACTION_TOGGLE_SHUFFLE, Bundle.EMPTY))
+                    .add(SessionCommand(NotificationCustomActions.ACTION_CYCLE_REPEAT, Bundle.EMPTY))
+                    .add(SessionCommand(NotificationCustomActions.ACTION_TOGGLE_LIKE, Bundle.EMPTY))
                     .build()
-                val repeatButton = CommandButton.Builder()
-                    .setDisplayName("Repeat")
-                    .setIconResId(androidx.media3.session.R.drawable.media3_icon_repeat_all)
-                    .setPlayerCommand(Player.COMMAND_SET_REPEAT_MODE)
-                    .build()
-                session.setCustomLayout(listOf(shuffleButton, repeatButton))
+
+                session.setCustomLayout(buildCurrentCustomLayout())
 
                 return MediaSession.ConnectionResult.accept(
-                    connectionResult.availableSessionCommands,
+                    sessionCommands,
                     availablePlayerCommands
                 )
+            }
+
+            override fun onCustomCommand(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                customCommand: SessionCommand,
+                args: Bundle
+            ): ListenableFuture<SessionResult> {
+                when (NotificationCustomActions.actionForId(customCommand.customAction)) {
+                    NotificationCustomActions.ACTION_TOGGLE_SHUFFLE -> {
+                        playerController.toggleShuffle()
+                        refreshCustomLayoutAndNotification(session)
+                        return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }
+                    NotificationCustomActions.ACTION_CYCLE_REPEAT -> {
+                        playerController.toggleRepeat()
+                        refreshCustomLayoutAndNotification(session)
+                        return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }
+                    NotificationCustomActions.ACTION_TOGGLE_LIKE -> {
+                        val currentId = playerController.state.value.currentTrack?.id
+                            ?: playerController.exoPlayer.currentMediaItem?.mediaId
+                        if (!currentId.isNullOrBlank()) {
+                            playerController.toggleLike(currentId)
+                        }
+                        return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }
+                }
+                return super.onCustomCommand(session, controller, customCommand, args)
             }
 
             override fun onPlayerCommandRequest(
@@ -226,7 +259,43 @@ class MuEPlaybackService : MediaSessionService() {
                     onUpdateNotification(session, true)
                 }
             }
+
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                refreshCustomLayoutAndNotification(session)
+            }
+
+            override fun onRepeatModeChanged(repeatMode: Int) {
+                refreshCustomLayoutAndNotification(session)
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                refreshCustomLayoutAndNotification(session)
+            }
         })
+
+        serviceScope.launch {
+            combine(
+                playerController.likedIds,
+                playerController.state.map { it.currentTrack?.id }.distinctUntilChanged()
+            ) { liked, trackId ->
+                !trackId.isNullOrBlank() && trackId in liked
+            }.distinctUntilChanged().collect {
+                refreshCustomLayoutAndNotification(session)
+            }
+        }
+    }
+
+    private fun buildCurrentCustomLayout() = NotificationCustomActions.buildCustomLayout(
+        shuffleEnabled = playerController.exoPlayer.shuffleModeEnabled,
+        repeatMode = playerController.exoPlayer.repeatMode,
+        isLiked = (playerController.state.value.currentTrack?.id
+            ?: playerController.exoPlayer.currentMediaItem?.mediaId)
+            ?.let { it in playerController.likedIds.value } == true
+    )
+
+    private fun refreshCustomLayoutAndNotification(session: MediaSession) {
+        session.setCustomLayout(buildCurrentCustomLayout())
+        onUpdateNotification(session, playerController.exoPlayer.isPlaying)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -235,6 +304,20 @@ class MuEPlaybackService : MediaSessionService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        val isActivelyPlaying = try {
+            playerController.exoPlayer.isPlaying
+        } catch (_: Throwable) {
+            false
+        }
+        if (isActivelyPlaying) {
+            super.onTaskRemoved(rootIntent)
+            return
+        }
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (_: Throwable) {
+        }
+        stopSelf()
         super.onTaskRemoved(rootIntent)
     }
 

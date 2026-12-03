@@ -191,4 +191,21 @@ class SearchHistoryActionTest {
             )
         }
     }
+
+    @Test
+    fun `T12 removeHistoryItem calls repository removeItem with type and id`() = runTest {
+        val item = SearchHistoryItem(
+            query = "mu tumara",
+            type = "track",
+            title = "Mu Tumara",
+            subtitle = "Kuldeep Pattanaik",
+            id = "vid1"
+        )
+
+        viewModel.removeHistoryItem(item)
+
+        coVerify(exactly = 1) {
+            searchHistoryRepository.removeItem("track", "vid1")
+        }
+    }
 }

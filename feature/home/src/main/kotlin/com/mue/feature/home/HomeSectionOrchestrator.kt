@@ -12,14 +12,13 @@ import javax.inject.Singleton
 class HomeSectionOrchestrator @Inject constructor(
     private val songDao: SongDao
 ) {
-    // Section weights (post Phase 22.K, Top Picks removed):
-    //   Continue listening : 2000 (above Quick Picks when non-empty)
-    //   Quick Picks        : 1000
-    //   Imported Playlists : 100
-    //   Albums & Singles   : 15 (+50 play history boost)
-    //   Featured For You   : 12
-    //   Trending           : 10
-    //   Community Playlists: 8
+    // Section weights (Phase 10.9.6.2 YTM-style priority):
+    //   Quick Picks        : 3000 (Top)
+    //   Trending           : 2000
+    //   New Releases       : 1500
+    //   Albums & Singles   : 1000 (+50 play history boost)
+    //   Community Playlists: 500
+    //   Imported Playlists : 100 (if present)
     suspend fun calculateSections(
         quickPicks: List<Track>,
         importedPlaylists: List<ImportedPlaylistEntity>,
@@ -28,32 +27,13 @@ class HomeSectionOrchestrator @Inject constructor(
         trendingIndia: List<Track>,
         albumsAndSingles: List<Track>,
         sectionStates: Map<String, SkeletonState>,
-        continueListening: List<Track> = emptyList(),
         cachedOrder: List<String> = emptyList()
     ): List<HomeSection> {
         val weightedList = mutableListOf<Pair<Int, HomeSection>>()
         val seenKeys = mutableSetOf<String>()
         val seenTitles = mutableSetOf<String>()
 
-        fun cachedOrDefaultWeight(sectionId: String, defaultWeight: Int): Int {
-            val idx = cachedOrder.indexOf(sectionId)
-            return if (idx >= 0) 80 - idx else defaultWeight
-        }
-
-        // 0. Continue listening: Above Quick Picks when non-empty (Weight: 2000)
-        if (continueListening.isNotEmpty()) {
-            weightedList.add(
-                2000 to HomeSection(
-                    id = "continue_listening",
-                    title = "Continue listening",
-                    items = continueListening,
-                    type = "CONTINUE",
-                    skeletonState = SkeletonState.Content(continueListening)
-                )
-            )
-        }
-
-        // 1. Quick Picks: Always index 0 (Weight: 1000)
+        // 1. Quick Picks: Always index 0 (Weight: 3000)
         val qState = sectionStates["quick_picks"] ?: SkeletonState.Content(quickPicks)
         val dedupedQuickPicks = mutableListOf<Track>()
         val quickSeen = mutableSetOf<String>()
@@ -68,7 +48,7 @@ class HomeSectionOrchestrator @Inject constructor(
         }
         if (dedupedQuickPicks.isNotEmpty() || qState is SkeletonState.Visible) {
             weightedList.add(
-                1000 to HomeSection(
+                3000 to HomeSection(
                     id = "quick_picks",
                     title = "Quick Picks",
                     items = dedupedQuickPicks,
@@ -114,7 +94,7 @@ class HomeSectionOrchestrator @Inject constructor(
                 true
             }
         }
-        var albWeight = 15
+        var albWeight = 1000
         var hasAlbPlays = false
         for (track in filteredAlbums.take(10)) {
             val count = songDao.getPlayCount(track.id) ?: 0
@@ -127,7 +107,7 @@ class HomeSectionOrchestrator @Inject constructor(
         val asState = sectionStates["albums_singles"] ?: SkeletonState.Content(filteredAlbums)
         if (filteredAlbums.isNotEmpty() || asState is SkeletonState.Visible) {
             weightedList.add(
-                cachedOrDefaultWeight("albums_singles", albWeight) to HomeSection(
+                albWeight to HomeSection(
                     id = "albums_singles",
                     title = "Albums & Singles",
                     items = filteredAlbums,
@@ -137,7 +117,7 @@ class HomeSectionOrchestrator @Inject constructor(
             )
         }
 
-        // 5. Trending: Filter out seen keys
+        // 5. Trending: Filter out seen keys (Weight: 2000)
         val filteredTrending = trendingIndia.filter { track ->
             val key = TrackDeduplicator.dedupeKey(track)
             val titleKey = track.title.lowercase().trim()
@@ -151,7 +131,7 @@ class HomeSectionOrchestrator @Inject constructor(
         val trendingTitle = "Trending in India"
         if (filteredTrending.isNotEmpty() || tiState is SkeletonState.Visible) {
             weightedList.add(
-                cachedOrDefaultWeight("trending_feed", 10) to HomeSection(
+                2000 to HomeSection(
                     id = "trending_feed",
                     title = trendingTitle,
                     items = filteredTrending,
@@ -161,7 +141,7 @@ class HomeSectionOrchestrator @Inject constructor(
             )
         }
 
-        // 6. New Releases ("Featured For You"): Filter out seen keys
+        // 6. New Releases ("Featured For You"): Filter out seen keys (Weight: 1500)
         val filteredNewRel = newReleases.filter { track ->
             val key = TrackDeduplicator.dedupeKey(track)
             val titleKey = track.title.lowercase().trim()
@@ -174,7 +154,7 @@ class HomeSectionOrchestrator @Inject constructor(
         val nrState = sectionStates["new_releases"] ?: SkeletonState.Content(filteredNewRel)
         if (filteredNewRel.isNotEmpty() || nrState is SkeletonState.Visible) {
             weightedList.add(
-                cachedOrDefaultWeight("new_releases", 12) to HomeSection(
+                1500 to HomeSection(
                     id = "new_releases",
                     title = "Featured For You",
                     items = filteredNewRel,
@@ -184,7 +164,7 @@ class HomeSectionOrchestrator @Inject constructor(
             )
         }
 
-        // 7. Community Playlists: Filter out seen keys
+        // 7. Community Playlists: Filter out seen keys (Weight: 500)
         val filteredPlaylists = communityPlaylists.filter { track ->
             val key = TrackDeduplicator.dedupeKey(track)
             val titleKey = track.title.lowercase().trim()
@@ -198,7 +178,7 @@ class HomeSectionOrchestrator @Inject constructor(
         val playlistsTitle = "Top Community Playlists in India"
         if (filteredPlaylists.isNotEmpty() || cpState is SkeletonState.Visible) {
             weightedList.add(
-                cachedOrDefaultWeight("community_playlists", 8) to HomeSection(
+                500 to HomeSection(
                     id = "community_playlists",
                     title = playlistsTitle,
                     items = filteredPlaylists,
@@ -208,7 +188,7 @@ class HomeSectionOrchestrator @Inject constructor(
             )
         }
 
-        // Sort descending by weight. Quick Picks has weight 1000 so it is guaranteed at index 0.
+        // Sort descending by weight. Quick Picks has weight 3000 so it is guaranteed at index 0.
         return weightedList.sortedByDescending { it.first }.map { it.second }
     }
 }

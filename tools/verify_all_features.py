@@ -393,16 +393,43 @@ def test_device(device_id, results_table=None, only="all"):
     root = dump_ui_with_retry(device_id)
     last_root = root
 
+    def _check_vertical_list_layout(ui_root, label):
+        row_nodes = [
+            (n.attrib.get("text", ""), get_center(n) or (0, 0))
+            for n in ui_root.iter("node")
+            if "TextView" in n.attrib.get("class", "")
+            and n.attrib.get("text", "").strip()
+            and n.attrib.get("text", "").strip() != "Some results may be off-topic"
+            and 600 < (get_center(n) or (0, 0))[1] < 1850
+        ]
+        # Distinct row y positions (titles + subtitles live in same row, so group by row >100px apart)
+        ys = sorted(y for _, (_, y) in row_nodes)
+        distinct_rows = []
+        for y in ys:
+            if not distinct_rows or y - distinct_rows[-1] > 100:
+                distinct_rows.append(y)
+        # Check no two non-chip TextViews sit side-by-side at the same y (2-col grid symptom)
+        non_chip = [(t, x, y) for t, (x, y) in row_nodes if t.strip().upper() not in ("ALBUM", "EP", "SINGLE", "PLAYLIST")]
+        has_grid_cols = any(
+            abs(y1 - y2) < 25 and abs(x1 - x2) > 350
+            for i, (_, x1, y1) in enumerate(non_chip)
+            for _, x2, y2 in non_chip[i + 1:]
+        )
+        ok_layout = len(distinct_rows) >= 3 and not has_grid_cols
+        print(f"[{'PASS' if ok_layout else 'FAIL'}] {label}: rows={len(distinct_rows)}, grid_cols={has_grid_cols}")
+        return ok_layout, len(distinct_rows)
+
     # Tap on Albums Chip
     album_chip = find_nodes(root, text="Albums")
     if album_chip:
         ac_center = get_center(album_chip[0])
         if ac_center:
             run_adb(device_id, ["shell", "input", "tap", str(ac_center[0]), str(ac_center[1])])
-            time.sleep(0.5)  # intentional throttle
+            time.sleep(1.5)  # intentional throttle for list render
             last_root = dump_ui_with_retry(device_id)
+            alb_ok, alb_rows = _check_vertical_list_layout(last_root, "albums_list_layout")
             print("[PASS] Tapped Albums Chip")
-            record("Tapped Albums Chip", True)
+            record("Tapped Albums Chip", alb_ok, f"albums_list_layout={'pass' if alb_ok else 'fail'} rows={alb_rows}")
 
     # Tap on Artists Chip
     artist_chip = find_nodes(last_root, text="Artists")
@@ -421,10 +448,11 @@ def test_device(device_id, results_table=None, only="all"):
         pl_center = get_center(pl_chip[0])
         if pl_center:
             run_adb(device_id, ["shell", "input", "tap", str(pl_center[0]), str(pl_center[1])])
-            time.sleep(0.5)  # intentional throttle
+            time.sleep(1.5)  # intentional throttle for list render
             last_root = dump_ui_with_retry(device_id)
+            pl_ok, pl_rows = _check_vertical_list_layout(last_root, "playlists_list_layout")
             print("[PASS] Tapped Playlists Chip")
-            record("Tapped Playlists Chip", True)
+            record("Tapped Playlists Chip", pl_ok, f"playlists_list_layout={'pass' if pl_ok else 'fail'} rows={pl_rows}")
 
     # Phase 8.9: verify case-folded search history persistence across force-stop
     run_adb(device_id, ["shell", "am", "force-stop", "com.mueair.app"])
@@ -1067,6 +1095,188 @@ def test_device(device_id, results_table=None, only="all"):
         return final_artist_ok
 
     check_artist_authenticity(device_id, record)
+
+    def _clear_and_submit_search(dev_id, query_text):
+        r = dump_ui_with_retry(dev_id)
+        if find_nodes(r, text="Settings") or find_nodes(r, text="Search settings"):
+            run_adb(dev_id, ["shell", "input", "keyevent", "4"])
+            time.sleep(0.8)
+            r = dump_ui_with_retry(dev_id)
+        if not find_nodes(r, text="Songs") and not find_nodes(r, text="Recent Searches"):
+            st_all = find_nodes(r, content_desc="Search") or find_nodes(r, text="Search")
+            st = [n for n in st_all if (get_center(n) or (0, 0))[1] > 1800] or st_all
+            if st:
+                sc = get_center(st[0])
+                if sc:
+                    run_adb(dev_id, ["shell", "input", "tap", str(sc[0]), str(sc[1])])
+                    time.sleep(1.0)
+                    r = dump_ui_with_retry(dev_id)
+        edit_nodes = [n for n in r.iter("node") if "EditText" in n.attrib.get("class", "")]
+        if edit_nodes:
+            ec = get_center(edit_nodes[0])
+            if ec:
+                run_adb(dev_id, ["shell", "input", "tap", str(ec[0]), str(ec[1])])
+                time.sleep(0.4)
+        # Clear button if present (only SearchField clear icon at top y < 280, never Recent Searches 'Clear')
+        r2 = dump_ui_with_retry(dev_id)
+        clr = [n for n in find_nodes(r2, content_desc="Clear") if (get_center(n) or (0, 999))[1] < 280]
+        if clr:
+            cc = get_center(clr[0])
+            if cc:
+                run_adb(dev_id, ["shell", "input", "tap", str(cc[0]), str(cc[1])])
+                time.sleep(0.3)
+        adb_text = query_text.replace(" ", "%s")
+        run_adb(dev_id, ["shell", "input", "text", adb_text])
+        time.sleep(0.3)
+        run_adb(dev_id, ["shell", "input", "keyevent", "66"])
+        time.sleep(3.0)
+
+    def _show_recent_searches(dev_id):
+        r = dump_ui_with_retry(dev_id)
+        clr = [n for n in find_nodes(r, content_desc="Clear") if (get_center(n) or (0, 999))[1] < 280]
+        if clr:
+            cc = get_center(clr[0])
+            if cc:
+                run_adb(dev_id, ["shell", "input", "tap", str(cc[0]), str(cc[1])])
+                time.sleep(0.8)
+        else:
+            edit_nodes = [n for n in r.iter("node") if "EditText" in n.attrib.get("class", "")]
+            if edit_nodes:
+                ec = get_center(edit_nodes[0])
+                if ec:
+                    run_adb(dev_id, ["shell", "input", "tap", str(ec[0]), str(ec[1])])
+                    time.sleep(0.3)
+                    for _ in range(25):
+                        run_adb(dev_id, ["shell", "input", "keyevent", "67"])
+                    time.sleep(0.6)
+        return dump_ui_with_retry(dev_id)
+
+    def check_history_dedup(dev_id, rec):
+        _clear_and_submit_search(dev_id, "Mu Tumara")
+        r_res = dump_ui_with_retry(dev_id)
+        # Tap first song row (below filter chips y > 520, above miniplayer y < 1850)
+        song_candidates = [
+            n for n in r_res.iter("node")
+            if n.attrib.get("text")
+            and "EditText" not in n.attrib.get("class", "")
+            and "tumara" in n.attrib.get("text", "").lower()
+            and 520 < (get_center(n) or (0, 0))[1] < 1850
+        ]
+        if song_candidates:
+            sc = get_center(song_candidates[0])
+            if sc:
+                run_adb(dev_id, ["shell", "input", "tap", str(sc[0]), str(sc[1])])
+                time.sleep(1.5)
+        # Submit double-space variant
+        _clear_and_submit_search(dev_id, "mu  tumara")
+        r_hist = _show_recent_searches(dev_id)
+        tumara_hits = [
+            n.attrib.get("text", "")
+            for n in r_hist.iter("node")
+            if n.attrib.get("text")
+            and "EditText" not in n.attrib.get("class", "")
+            and "tumara" in n.attrib.get("text", "").lower()
+            and 350 < (get_center(n) or (0, 0))[1] < 1900
+        ]
+        # Expect <= 2 occurrences (1 query row + 1 track row), and >= 1
+        dedup_ok = 1 <= len(tumara_hits) <= 2
+        print(f"[{'PASS' if dedup_ok else 'FAIL'}] Phase 10.9.4 history dedup: hits={len(tumara_hits)} {tumara_hits}")
+        rec("Phase 10.9.4 history dedup", dedup_ok, f"hits={len(tumara_hits)}, texts={tumara_hits}")
+        return dedup_ok
+
+    def check_history_direct_nav(dev_id, rec):
+        nav_passes = []
+        # 1. Artist direct nav from history
+        _clear_and_submit_search(dev_id, "Arijit Singh")
+        r_a = dump_ui_with_retry(dev_id)
+        chips = find_nodes(r_a, text="Artists")
+        if chips:
+            ac = get_center(chips[0])
+            if ac:
+                run_adb(dev_id, ["shell", "input", "tap", str(ac[0]), str(ac[1])])
+                time.sleep(2.5)
+        r_list = dump_ui_with_retry(dev_id)
+        artist_rows = [
+            n for n in r_list.iter("node")
+            if "arijit" in (n.attrib.get("text") or "").lower()
+            and "EditText" not in n.attrib.get("class", "")
+            and 450 < (get_center(n) or (0, 0))[1] < 1850
+        ]
+        if artist_rows:
+            rc = get_center(artist_rows[0])
+            if rc:
+                run_adb(dev_id, ["shell", "input", "tap", str(rc[0]), str(rc[1])])
+                time.sleep(2.5)
+                run_adb(dev_id, ["shell", "input", "keyevent", "4"])
+                time.sleep(1.0)
+        r_hist = _show_recent_searches(dev_id)
+        hist_artist = [
+            n for n in r_hist.iter("node")
+            if "arijit singh" in (n.attrib.get("text") or "").lower()
+            and "EditText" not in n.attrib.get("class", "")
+            and 350 < (get_center(n) or (0, 0))[1] < 1900
+        ]
+        if hist_artist:
+            hc = get_center(hist_artist[0])
+            if hc:
+                run_adb(dev_id, ["shell", "input", "tap", str(hc[0]), str(hc[1])])
+                time.sleep(2.5)
+                r_prof = dump_ui_with_retry(dev_id)
+                prof_texts = [n.attrib.get("text", "") for n in r_prof.iter("node") if n.attrib.get("text")]
+                if any(t in ("Follow", "Following", "Popular") for t in prof_texts):
+                    nav_passes.append("artist")
+                run_adb(dev_id, ["shell", "input", "keyevent", "4"])
+                time.sleep(1.0)
+
+        # 2. Album direct nav from history
+        _clear_and_submit_search(dev_id, "Kesariya")
+        r_alb = dump_ui_with_retry(dev_id)
+        alb_chips = find_nodes(r_alb, text="Albums")
+        if alb_chips:
+            ac = get_center(alb_chips[0])
+            if ac:
+                run_adb(dev_id, ["shell", "input", "tap", str(ac[0]), str(ac[1])])
+                time.sleep(2.5)
+        r_alist = dump_ui_with_retry(dev_id)
+        album_cards = [
+            n for n in r_alist.iter("node")
+            if "kesariya" in (n.attrib.get("text") or "").lower()
+            and "EditText" not in n.attrib.get("class", "")
+            and 450 < (get_center(n) or (0, 0))[1] < 1850
+        ]
+        if album_cards:
+            ac = get_center(album_cards[0])
+            if ac:
+                run_adb(dev_id, ["shell", "input", "tap", str(ac[0]), str(ac[1])])
+                time.sleep(2.5)
+                run_adb(dev_id, ["shell", "input", "keyevent", "4"])
+                time.sleep(1.0)
+        r_hist2 = _show_recent_searches(dev_id)
+        hist_album = [
+            n for n in r_hist2.iter("node")
+            if "kesariya" in (n.attrib.get("text") or "").lower()
+            and "EditText" not in n.attrib.get("class", "")
+            and 350 < (get_center(n) or (0, 0))[1] < 1900
+        ]
+        if hist_album:
+            hc = get_center(hist_album[0])
+            if hc:
+                run_adb(dev_id, ["shell", "input", "tap", str(hc[0]), str(hc[1])])
+                time.sleep(2.5)
+                r_det = dump_ui_with_retry(dev_id)
+                det_texts = [n.attrib.get("text", "") for n in r_det.iter("node") if n.attrib.get("text")]
+                if any(t in ("Play", "Shuffle", "ALBUM", "EP") for t in det_texts):
+                    nav_passes.append("album")
+                run_adb(dev_id, ["shell", "input", "keyevent", "4"])
+                time.sleep(1.0)
+
+        nav_ok = len(nav_passes) >= 1
+        print(f"[{'PASS' if nav_ok else 'FAIL'}] Phase 10.9.4 history direct nav: passed={nav_passes}")
+        rec("Phase 10.9.4 history direct nav", nav_ok, f"passed={nav_passes}")
+        return nav_ok
+
+    check_history_dedup(device_id, record)
+    check_history_direct_nav(device_id, record)
 
     # Check logcat again
     _, logs, _ = run_adb(device_id, ["logcat", "-d", "*:E"])

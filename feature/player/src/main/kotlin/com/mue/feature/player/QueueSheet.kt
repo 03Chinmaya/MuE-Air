@@ -64,23 +64,32 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import androidx.hilt.navigation.compose.hiltViewModel
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
@@ -236,23 +245,35 @@ fun QueueSheet(
     onRemoveUserQueueItem: ((Int) -> Track?)? = null,
     onRestoreUserQueueItem: ((Track, Int) -> Unit)? = null,
     onRemoveFromQueue: ((Track) -> Unit)? = null,
+    onClearQueue: (() -> Unit)? = null,
+    onMoveUserQueueItem: ((Int, Int) -> Unit)? = null,
     onOpenLyrics: () -> Unit = {},
     onListenTogether: (() -> Unit)? = null,
     audioRoute: String = "This phone",
     onSelectAudioDevice: ((AudioDeviceInfo?) -> Unit)? = null,
     isQueuePrefetching: Boolean = false,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    playerViewModel: PlayerViewModel = hiltViewModel()
 ) {
     BackHandler(enabled = true) {
         onDismiss()
     }
 
+    val effectiveClearQueue: () -> Unit = onClearQueue ?: { playerViewModel.clearQueue() }
+    val effectiveMoveUserQueueItem: (Int, Int) -> Unit = onMoveUserQueueItem ?: { from, to ->
+        playerViewModel.moveUserQueueItem(from, to)
+    }
+
     var showMenu by remember { mutableStateOf(false) }
     var showAudioOutputSheet by remember { mutableStateOf(false) }
+    var draggedUserId by remember { mutableStateOf<String?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val rowHeightPx = with(LocalDensity.current) { 62.dp.toPx() }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
     val flatQueue = tieredQueue.toFlatList()
+    val hasRetryExhausted by playerViewModel.topUpRetryExhausted.collectAsState()
     // Derive active playing track
     val activeTrack = currentTrack ?: flatQueue.firstOrNull { it.id == currentTrackId } ?: flatQueue.firstOrNull()
 
@@ -388,6 +409,7 @@ fun QueueSheet(
                                 },
                                 onClick = {
                                     showMenu = false
+                                    effectiveClearQueue()
                                 }
                             )
                         }
@@ -397,9 +419,10 @@ fun QueueSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Header text: "Queue"
+            val totalQueueCount = flatQueue.size
+            // Header text: "Queue (N)"
             Text(
-                text = "Queue",
+                text = "Queue ($totalQueueCount)",
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -530,7 +553,7 @@ fun QueueSheet(
                 if (upcomingContext.isNotEmpty()) {
                     item(key = "header_context") {
                         Text(
-                            text = "Playing from ${tieredQueue.context.origin}",
+                            text = "Playing from ${tieredQueue.context.origin} (${upcomingContext.size})",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -544,6 +567,7 @@ fun QueueSheet(
                         QueueTrackRow(
                             track = track,
                             isCurrent = track.id == currentTrackId,
+                            showReorderHandle = false,
                             onClick = {
                                 onJumpToTierItem?.invoke(TieredQueue.Tier.CONTEXT, originalIndex) ?: onTrackSelect(track)
                             },
@@ -555,7 +579,7 @@ fun QueueSheet(
                 if (upcomingUser.isNotEmpty()) {
                     item(key = "header_user") {
                         Text(
-                            text = "Next in queue",
+                            text = "Next in queue (${upcomingUser.size})",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -564,10 +588,13 @@ fun QueueSheet(
                     }
                     itemsIndexed(
                         upcomingUser,
-                        key = { _, (originalIndex, item) -> "usr_${originalIndex}_${item.id}" }
+                        key = { _, (_, item) -> "usr_${item.id}" }
                     ) { _, (originalIndex, track) ->
+                        val latestOriginalIndex by rememberUpdatedState(originalIndex)
+                        val latestUserLastIndex by rememberUpdatedState(tieredQueue.user.items.lastIndex)
+                        val isDraggingThis = draggedUserId == track.id
                         val handleUserRemove: () -> Unit = {
-                            val removed = onRemoveUserQueueItem?.invoke(originalIndex)
+                            val removed = onRemoveUserQueueItem?.invoke(latestOriginalIndex)
                             if (removed != null) {
                                 scope.launch {
                                     snackbarHostState.currentSnackbarData?.dismiss()
@@ -577,7 +604,7 @@ fun QueueSheet(
                                         duration = SnackbarDuration.Short
                                     )
                                     if (result == SnackbarResult.ActionPerformed) {
-                                        onRestoreUserQueueItem?.invoke(removed, originalIndex)
+                                        onRestoreUserQueueItem?.invoke(removed, latestOriginalIndex)
                                     }
                                 }
                             } else {
@@ -597,12 +624,47 @@ fun QueueSheet(
                         SwipeToDismissBox(
                             state = dismissState,
                             backgroundContent = {},
+                            modifier = Modifier
+                                .zIndex(if (isDraggingThis) 1f else 0f)
+                                .graphicsLayer {
+                                    translationY = if (isDraggingThis) dragOffsetY else 0f
+                                },
                             content = {
                                 QueueTrackRow(
                                     track = track,
                                     isCurrent = track.id == currentTrackId,
+                                    showReorderHandle = true,
+                                    reorderModifier = Modifier.pointerInput(track.id) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = {
+                                                draggedUserId = track.id
+                                                dragOffsetY = 0f
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                dragOffsetY += dragAmount.y
+                                                val steps = (dragOffsetY / rowHeightPx).toInt()
+                                                if (steps != 0 && latestUserLastIndex >= 0) {
+                                                    val fromIdx = latestOriginalIndex
+                                                    val targetIdx = (fromIdx + steps).coerceIn(0, latestUserLastIndex)
+                                                    if (targetIdx != fromIdx) {
+                                                        effectiveMoveUserQueueItem(fromIdx, targetIdx)
+                                                        dragOffsetY -= (targetIdx - fromIdx) * rowHeightPx
+                                                    }
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                draggedUserId = null
+                                                dragOffsetY = 0f
+                                            },
+                                            onDragCancel = {
+                                                draggedUserId = null
+                                                dragOffsetY = 0f
+                                            }
+                                        )
+                                    },
                                     onClick = {
-                                        onJumpToTierItem?.invoke(TieredQueue.Tier.USER, originalIndex)
+                                        onJumpToTierItem?.invoke(TieredQueue.Tier.USER, latestOriginalIndex)
                                             ?: onTrackSelect(track)
                                     },
                                     onRemove = handleUserRemove
@@ -624,7 +686,7 @@ fun QueueSheet(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "Autoplay",
+                                    text = "Autoplay (${upcomingAutoplay.size})",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
@@ -645,6 +707,7 @@ fun QueueSheet(
                         QueueTrackRow(
                             track = track,
                             isCurrent = track.id == currentTrackId,
+                            showReorderHandle = false,
                             onClick = {
                                 onJumpToTierItem?.invoke(TieredQueue.Tier.AUTOPLAY, originalIndex)
                                     ?: onTrackSelect(track)
@@ -691,6 +754,35 @@ fun QueueSheet(
                                         .clip(RoundedCornerShape(4.dp))
                                         .background(PureWhite.copy(alpha = pulseAlpha * 0.2f))
                                 )
+                            }
+                        }
+                    }
+                } else {
+                    val activeIdx = flatQueue.indexOfFirst { it.id == currentTrackId }
+                    val remainingCount = if (activeIdx >= 0) {
+                        (flatQueue.size - 1 - activeIdx).coerceAtLeast(0)
+                    } else {
+                        0
+                    }
+                    if (remainingCount == 0 && !isQueuePrefetching && !hasRetryExhausted && activeTrack != null) {
+                        item(key = "queue_end_actions") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                androidx.compose.material3.OutlinedButton(
+                                    onClick = { playerViewModel.retryQueueTopUp() }
+                                ) {
+                                    Text("Retry")
+                                }
+                                androidx.compose.material3.Button(
+                                    onClick = { playerViewModel.startRadioFromCurrent() }
+                                ) {
+                                    Text("Start Radio")
+                                }
                             }
                         }
                     }
@@ -760,6 +852,8 @@ fun QueueSheet(
 private fun QueueTrackRow(
     track: Track,
     isCurrent: Boolean = false,
+    showReorderHandle: Boolean = false,
+    reorderModifier: Modifier = Modifier,
     onClick: () -> Unit,
     onRemove: () -> Unit
 ) {
@@ -772,10 +866,12 @@ private fun QueueTrackRow(
             .padding(vertical = 4.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ReorderHandle(
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(end = 12.dp, start = 4.dp)
-        )
+        if (showReorderHandle) {
+            ReorderHandle(
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = reorderModifier.padding(end = 12.dp, start = 4.dp)
+            )
+        }
 
         Box(
             modifier = Modifier

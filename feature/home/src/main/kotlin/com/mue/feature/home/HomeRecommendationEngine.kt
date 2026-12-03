@@ -62,7 +62,7 @@ class HomeRecommendationEngine @Inject constructor(
 
     suspend fun isQuickPicksUnlocked(): Boolean {
         return try {
-            libraryDao.getRecentHistory(200).distinctBy { it.providerTrackId }.size >= 3
+            libraryDao.getRecentHistory(200).distinctBy { it.providerTrackId }.isNotEmpty()
         } catch (_: Exception) {
             false
         }
@@ -72,7 +72,7 @@ class HomeRecommendationEngine @Inject constructor(
         return try {
             val history = libraryDao.getRecentHistory(200)
             val distinctCount = history.distinctBy { it.providerTrackId }.size
-            if (distinctCount < 3) return emptyList()
+            if (distinctCount < 1) return emptyList()
 
             val now = System.currentTimeMillis()
             val groupedByTrack = history.groupBy { "${it.provider}:::${it.providerTrackId}" }

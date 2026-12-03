@@ -836,7 +836,7 @@ private fun SearchResultsSlot(
                             RecentSearchRow(
                                 item = item,
                                 onClick = { viewModel.onHistoryItemClick(item) },
-                                onRemove = { viewModel.removeSearch(item.query) }
+                                onRemove = { viewModel.removeHistoryItem(item) }
                             )
                         }
                     } else {
@@ -939,7 +939,7 @@ private fun SearchResultsSlot(
                         }
                     }
 
-                    // 3. Albums Carousel
+                    // 3. Albums List (YTM-style)
                     if (allResults.albums.isNotEmpty()) {
                         item(key = "header_albums") {
                             SectionHeader(
@@ -948,30 +948,32 @@ private fun SearchResultsSlot(
                                 horizontalPadding = 0.dp
                             )
                         }
-                        item(key = "carousel_albums") {
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
-                                items(allResults.albums.take(10), key = { "album_${it.id ?: it.title}" }) { album ->
-                                    CoverCard(
-                                        title = album.title ?: album.name ?: "Album",
-                                        subtitle = album.subtitle ?: (album.year?.let { "$it" } ?: "Album"),
-                                        artworkUrl = album.artworkUrl,
-                                        onClick = {
-                                            val albumId = album.id ?: ""
-                                            val rawTitle = album.title ?: album.name ?: ""
-                                            val rawSubtitle = album.subtitle ?: (album.year?.let { "$it" } ?: "Album")
-                                            viewModel.recordEntityClick("album", albumId, rawTitle, rawSubtitle, album.artworkUrl)
-                                            val title = android.net.Uri.encode(rawTitle)
-                                            val art = android.net.Uri.encode(album.artworkUrl ?: "")
-                                            val artist = android.net.Uri.encode(album.subtitle ?: "")
-                                            val type = if (album.title?.contains("EP", ignoreCase = true) == true) "ep" else "album"
-                                            onNavigateToAlbum("album/$albumId?title=$title&art=$art&artist=$artist&type=$type")
-                                        },
-                                        modifier = Modifier.size(150.dp)
-                                    )
-                                }
+                        items(allResults.albums.take(5), key = { "album_${it.id ?: it.title}" }) { album ->
+                            val rawTitle = album.title ?: album.name ?: "Album"
+                            val typeUpper = (album.type ?: if (rawTitle.contains("EP", ignoreCase = true)) "EP" else null)?.uppercase()
+                            val albumSubtitle = when {
+                                album.year != null && typeUpper != null -> "${album.year} • $typeUpper"
+                                album.year != null -> "${album.year}"
+                                !album.subtitle.isNullOrBlank() && typeUpper != null -> "${album.subtitle} • $typeUpper"
+                                else -> album.subtitle ?: "Album"
                             }
+                            SearchEntityRow(
+                                artworkUrl = album.artworkUrl,
+                                title = rawTitle,
+                                subtitle = albumSubtitle,
+                                chip = typeUpper,
+                                onClick = {
+                                    val albumId = album.id ?: ""
+                                    viewModel.recordEntityClick("album", albumId, rawTitle, albumSubtitle, album.artworkUrl)
+                                    val title = android.net.Uri.encode(rawTitle)
+                                    val art = android.net.Uri.encode(album.artworkUrl ?: "")
+                                    val artist = android.net.Uri.encode(album.subtitle ?: "")
+                                    val type = if (rawTitle.contains("EP", ignoreCase = true)) "ep" else "album"
+                                    onNavigateToAlbum("album/$albumId?title=$title&art=$art&artist=$artist&type=$type")
+                                }
+                            )
+                        }
+                        item(key = "spacer_after_albums") {
                             Spacer(modifier = Modifier.height(8.dp))
                         }
                     }
@@ -1016,7 +1018,7 @@ private fun SearchResultsSlot(
                         }
                     }
 
-                    // 5. Playlists Carousel
+                    // 5. Playlists List (YTM-style)
                     if (allResults.playlists.isNotEmpty()) {
                         item(key = "header_playlists") {
                             SectionHeader(
@@ -1025,30 +1027,25 @@ private fun SearchResultsSlot(
                                 horizontalPadding = 0.dp
                             )
                         }
-                        item(key = "carousel_playlists") {
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
-                                items(allResults.playlists.take(10), key = { "playlist_${it.id ?: it.title}" }) { playlist ->
-                                    CoverCard(
-                                        title = playlist.title ?: playlist.name ?: "Playlist",
-                                        subtitle = playlist.subtitle ?: playlist.author ?: "Community Playlist",
-                                        artworkUrl = playlist.artworkUrl ?: playlist.thumbnail,
-                                        onClick = {
-                                            val playlistId = playlist.id ?: ""
-                                            val rawTitle = playlist.title ?: playlist.name ?: ""
-                                            val rawAuthor = playlist.subtitle ?: playlist.author ?: ""
-                                            val rawArt = playlist.artworkUrl ?: playlist.thumbnail
-                                            viewModel.recordEntityClick("playlist", playlistId, rawTitle, rawAuthor.ifBlank { "Playlist" }, rawArt)
-                                            val title = android.net.Uri.encode(rawTitle)
-                                            val art = android.net.Uri.encode(rawArt ?: "")
-                                            val author = android.net.Uri.encode(rawAuthor)
-                                            onNavigateToPlaylist("playlist/$playlistId?title=$title&art=$art&author=$author")
-                                        },
-                                        modifier = Modifier.size(150.dp)
-                                    )
+                        items(allResults.playlists.take(5), key = { "playlist_${it.id ?: it.title}" }) { playlist ->
+                            val rawTitle = playlist.title ?: playlist.name ?: "Playlist"
+                            val rawAuthor = playlist.subtitle ?: playlist.author ?: "Community Playlist"
+                            val rawArt = playlist.artworkUrl ?: playlist.thumbnail
+                            SearchEntityRow(
+                                artworkUrl = rawArt,
+                                title = rawTitle,
+                                subtitle = rawAuthor,
+                                onClick = {
+                                    val playlistId = playlist.id ?: ""
+                                    viewModel.recordEntityClick("playlist", playlistId, rawTitle, rawAuthor.ifBlank { "Playlist" }, rawArt)
+                                    val title = android.net.Uri.encode(rawTitle)
+                                    val art = android.net.Uri.encode(rawArt ?: "")
+                                    val author = android.net.Uri.encode(playlist.subtitle ?: playlist.author ?: "")
+                                    onNavigateToPlaylist("playlist/$playlistId?title=$title&art=$art&author=$author")
                                 }
-                            }
+                            )
+                        }
+                        item(key = "spacer_after_playlists") {
                             Spacer(modifier = Modifier.height(8.dp))
                         }
                     }
@@ -1095,66 +1092,43 @@ private fun SearchResultsSlot(
 
                 // 8. Results Available: Dedicated View for ALBUMS
                 selectedCategory == SearchCategory.ALBUMS -> {
-                    items(searchResults.chunked(2), key = { pair -> pair.joinToString { it.id } }) { row ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            for (albumTrack in row) {
-                                CoverCard(
-                                    title = albumTrack.title,
-                                    subtitle = albumTrack.artist,
-                                    artworkUrl = albumTrack.artworkUrl,
-                                    onClick = {
-                                        val albumId = albumTrack.id
-                                        viewModel.recordEntityClick("album", albumId, albumTrack.title, albumTrack.artist, albumTrack.artworkUrl)
-                                        val title = android.net.Uri.encode(albumTrack.title)
-                                        val art = android.net.Uri.encode(albumTrack.artworkUrl ?: "")
-                                        val artist = android.net.Uri.encode(albumTrack.artist)
-                                        val type = if (albumTrack.title.contains("EP", ignoreCase = true)) "ep" else "album"
-                                        onNavigateToAlbum("album/$albumId?title=$title&art=$art&artist=$artist&type=$type")
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
+                    items(searchResults, key = { "albums_row_${it.id}" }) { albumTrack ->
+                        val typeUpper = (albumTrack.type ?: if (albumTrack.title.contains("EP", ignoreCase = true)) "EP" else "ALBUM").uppercase()
+                        val albumSubtitle = albumTrack.year?.let { "$it • $typeUpper" } ?: albumTrack.artist.ifBlank { "Album" }
+                        SearchEntityRow(
+                            artworkUrl = albumTrack.artworkUrl,
+                            title = albumTrack.title,
+                            subtitle = albumSubtitle,
+                            chip = typeUpper,
+                            onClick = {
+                                val albumId = albumTrack.id
+                                viewModel.recordEntityClick("album", albumId, albumTrack.title, albumTrack.artist, albumTrack.artworkUrl)
+                                val title = android.net.Uri.encode(albumTrack.title)
+                                val art = android.net.Uri.encode(albumTrack.artworkUrl ?: "")
+                                val artist = android.net.Uri.encode(albumTrack.artist)
+                                val type = if (albumTrack.title.contains("EP", ignoreCase = true)) "ep" else "album"
+                                onNavigateToAlbum("album/$albumId?title=$title&art=$art&artist=$artist&type=$type")
                             }
-                            if (row.size == 1) {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
-                        }
+                        )
                     }
                 }
 
                 // 9. Results Available: Dedicated View for PLAYLISTS
                 selectedCategory == SearchCategory.PLAYLISTS -> {
-                    items(searchResults.chunked(2), key = { pair -> pair.joinToString { it.id } }) { row ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            for (playlistTrack in row) {
-                                CoverCard(
-                                    title = playlistTrack.title,
-                                    subtitle = playlistTrack.artist,
-                                    artworkUrl = playlistTrack.artworkUrl,
-                                    onClick = {
-                                        val playlistId = playlistTrack.id
-                                        viewModel.recordEntityClick("playlist", playlistId, playlistTrack.title, playlistTrack.artist, playlistTrack.artworkUrl)
-                                        val title = android.net.Uri.encode(playlistTrack.title)
-                                        val art = android.net.Uri.encode(playlistTrack.artworkUrl ?: "")
-                                        val author = android.net.Uri.encode(playlistTrack.artist)
-                                        onNavigateToPlaylist("playlist/$playlistId?title=$title&art=$art&author=$author")
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
+                    items(searchResults, key = { "playlists_row_${it.id}" }) { playlistTrack ->
+                        SearchEntityRow(
+                            artworkUrl = playlistTrack.artworkUrl,
+                            title = playlistTrack.title,
+                            subtitle = playlistTrack.artist.ifBlank { "Community Playlist" },
+                            onClick = {
+                                val playlistId = playlistTrack.id
+                                viewModel.recordEntityClick("playlist", playlistId, playlistTrack.title, playlistTrack.artist, playlistTrack.artworkUrl)
+                                val title = android.net.Uri.encode(playlistTrack.title)
+                                val art = android.net.Uri.encode(playlistTrack.artworkUrl ?: "")
+                                val author = android.net.Uri.encode(playlistTrack.artist)
+                                onNavigateToPlaylist("playlist/$playlistId?title=$title&art=$art&author=$author")
                             }
-                            if (row.size == 1) {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
-                        }
+                        )
                     }
                 }
 

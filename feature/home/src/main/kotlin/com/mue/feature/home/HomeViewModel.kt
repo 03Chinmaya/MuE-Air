@@ -9,7 +9,6 @@ import com.mue.core.database.ImportedPlaylistEntity
 import com.mue.core.database.SongDao
 import com.mue.core.database.toDomain
 import com.mue.core.datastore.CachedHomeSection
-import com.mue.core.datastore.ContinueListeningRepository
 import com.mue.core.datastore.HomeCacheRepository
 import com.mue.core.datastore.QuickPicksRepository
 import com.mue.core.datastore.SettingsDataStore
@@ -70,8 +69,7 @@ class HomeViewModel @Inject constructor(
     private val sectionOrchestrator: HomeSectionOrchestrator,
     private val networkMonitor: NetworkMonitor,
     private val quickPicksRepository: QuickPicksRepository,
-    private val homeCacheRepository: HomeCacheRepository,
-    private val continueListeningRepository: ContinueListeningRepository
+    private val homeCacheRepository: HomeCacheRepository
 ) : ViewModel() {
     companion object {
         private const val TAG = "HomeViewModel"
@@ -131,7 +129,6 @@ class HomeViewModel @Inject constructor(
     private val _quickPicks = MutableStateFlow<List<Track>>(emptyList())
     val quickPicks: StateFlow<List<Track>> = _quickPicks.asStateFlow()
 
-    private val _continueListening = MutableStateFlow<List<Track>>(emptyList())
     private val _cachedOrder = MutableStateFlow<List<String>>(emptyList())
     @Volatile
     private var prefetchedFirst3For: String? = null
@@ -156,12 +153,6 @@ class HomeViewModel @Inject constructor(
                     recalculateSections()
                     maybePrefetchQuickPicks(cached)
                 }
-            }
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            continueListeningRepository.observeContinue().collect { tracks ->
-                _continueListening.value = tracks
-                recalculateSections()
             }
         }
         viewModelScope.launch {
@@ -267,8 +258,11 @@ class HomeViewModel @Inject constructor(
                 ("imported_playlists" to SkeletonState.Content(currentPlaylists))
         }
         recalculateSections()
-        if (currentQuick.isNotEmpty()) {
-            maybePrefetchQuickPicks(currentQuick)
+        if (_quickPicks.value.isEmpty()) {
+            backfillQuickPicks()
+        }
+        if (_quickPicks.value.isNotEmpty()) {
+            maybePrefetchQuickPicks(_quickPicks.value)
         }
     }
 
@@ -294,7 +288,6 @@ class HomeViewModel @Inject constructor(
                 trendingIndia = _trendingIndia.value,
                 albumsAndSingles = _albumsAndSingles.value,
                 sectionStates = _sectionStates.value,
-                continueListening = _continueListening.value,
                 cachedOrder = _cachedOrder.value
             )
             _dynamicSections.update { current ->
@@ -619,7 +612,6 @@ class HomeViewModel @Inject constructor(
                     trendingIndia = _trendingIndia.value,
                     albumsAndSingles = _albumsAndSingles.value,
                     sectionStates = _sectionStates.value,
-                    continueListening = _continueListening.value,
                     cachedOrder = emptyList()
                 )
                 val nowMs = System.currentTimeMillis()
@@ -672,21 +664,32 @@ class HomeViewModel @Inject constructor(
     }
 
     private suspend fun backfillQuickPicks() {
-        if (!homeRecommendationEngine.isQuickPicksUnlocked()) {
-            _quickPicks.value = emptyList()
-            _sectionStates.update { it + ("quick_picks" to SkeletonState.Content(emptyList())) }
-            return
-        }
+        val unlocked = homeRecommendationEngine.isQuickPicksUnlocked()
         if (_quickPicks.value.size < 21) {
             val backfillPool = (_trendingIndia.value.ifEmpty { _newReleases.value })
                 .filter { ContentQualityFilter.isIndianOrRegional(it) }
-            val backfilled = QuickPicksBackfiller.backfill(_quickPicks.value, backfillPool, 21)
+            val backfilled = QuickPicksBackfiller.backfill(
+                current = _quickPicks.value,
+                candidates = backfillPool,
+                targetSize = 21,
+                trendingFallback = _trendingIndia.value
+            )
             if (backfilled.size != _quickPicks.value.size) {
-                quickPicksRepository.mergeServerPicks(backfilled, "home")
-                val updated = quickPicksRepository.observe().firstOrNull().orEmpty().ifEmpty { backfilled }
-                _quickPicks.value = updated
-                _sectionStates.update { it + ("quick_picks" to SkeletonState.Content(updated)) }
+                if (unlocked) {
+                    quickPicksRepository.mergeServerPicks(backfilled, "home")
+                    val updated = quickPicksRepository.observe().firstOrNull().orEmpty().ifEmpty { backfilled }
+                    _quickPicks.value = updated
+                    _sectionStates.update { it + ("quick_picks" to SkeletonState.Content(updated)) }
+                } else {
+                    _quickPicks.value = backfilled
+                    _sectionStates.update { it + ("quick_picks" to SkeletonState.Content(backfilled)) }
+                }
             }
+        }
+        if (_quickPicks.value.isEmpty() && _trendingIndia.value.isNotEmpty()) {
+            val fallback = _trendingIndia.value.take(10)
+            _quickPicks.value = fallback
+            _sectionStates.update { it + ("quick_picks" to SkeletonState.Content(fallback)) }
         }
     }
 

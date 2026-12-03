@@ -23,6 +23,10 @@ class DynamicLruCacheEvictor @Inject constructor() : CacheEvictor, Comparator<Ca
     private val leastRecentlyUsed = TreeSet<CacheSpan>(this)
     private var currentSizeBytes: Long = 0
 
+    var onResourceEvicted: ((String) -> Unit)? = null
+    var onResourceTouched: ((String) -> Unit)? = null
+    var onResourceCached: ((String, Long) -> Unit)? = null
+
     fun setInitialMaxBytes(bytes: Long) {
         maxBytes = bytes
     }
@@ -48,16 +52,27 @@ class DynamicLruCacheEvictor @Inject constructor() : CacheEvictor, Comparator<Ca
         leastRecentlyUsed.add(span)
         currentSizeBytes += span.length
         evictCache(cache, 0)
+        val totalBytes = cache.getCachedSpans(span.key).sumOf { it.length }
+        if (totalBytes > 0L) {
+            onResourceCached?.invoke(span.key, totalBytes)
+        }
     }
 
     override fun onSpanRemoved(cache: Cache, span: CacheSpan) {
         leastRecentlyUsed.remove(span)
-        currentSizeBytes -= span.length
+        currentSizeBytes = (currentSizeBytes - span.length).coerceAtLeast(0L)
+        if (cache.getCachedSpans(span.key).isEmpty()) {
+            onResourceEvicted?.invoke(span.key)
+        }
     }
 
     override fun onSpanTouched(cache: Cache, oldSpan: CacheSpan, newSpan: CacheSpan) {
-        onSpanRemoved(cache, oldSpan)
-        onSpanAdded(cache, newSpan)
+        leastRecentlyUsed.remove(oldSpan)
+        currentSizeBytes = (currentSizeBytes - oldSpan.length).coerceAtLeast(0L)
+        leastRecentlyUsed.add(newSpan)
+        currentSizeBytes += newSpan.length
+        onResourceTouched?.invoke(newSpan.key)
+        evictCache(cache, 0)
     }
 
     override fun compare(span1: CacheSpan, span2: CacheSpan): Int {
@@ -86,6 +101,14 @@ class MediaCacheManager @Inject constructor(
 ) {
     fun updateCacheLimit(maxBytes: Long) {
         evictor.updateMaxBytes(maxBytes, simpleCache)
+    }
+
+    fun getCacheSpace(): Long = simpleCache.cacheSpace
+
+    fun clearAll() {
+        for (key in simpleCache.keys.toList()) {
+            runCatching { simpleCache.removeResource(key) }
+        }
     }
 }
 

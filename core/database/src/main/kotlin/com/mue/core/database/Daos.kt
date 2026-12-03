@@ -433,6 +433,9 @@ interface SearchHistoryDao {
     @Query("DELETE FROM search_history WHERE type = :type AND id = :id")
     suspend fun removeByKey(type: String, id: String)
 
+    @Query("DELETE FROM search_history WHERE type = :type AND id = :id")
+    suspend fun deleteByTypeAndId(type: String, id: String)
+
     @Query("DELETE FROM search_history")
     suspend fun clear()
 
