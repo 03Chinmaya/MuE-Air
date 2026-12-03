@@ -10,7 +10,7 @@
 [![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=for-the-badge&labelColor=0d1117)](https://developer.android.com/compose)
 [![APK Size](https://img.shields.io/badge/Release%20APK-%3C%2010%20MB-0ea5e9?style=for-the-badge&labelColor=0d1117)](https://github.com/03Chinmaya/MuE-Air/releases)
 
-![MuE-Air FullPlayer](docs/screenshots/fullplayer_dark.png)
+
 
 > MuE-Air is an independent, open-source Android music client.
 > Free, ad-free, no tracking SDKs, no Google Play Services.
