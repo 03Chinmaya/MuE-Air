@@ -45,7 +45,6 @@ class InnerTubeXProvider @Inject constructor(
         private const val BASE_URL = "https://music.youtube.com/youtubei/v1"
         private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         private const val CLIENT_VERSION = "1.20240101.01.00"
-        private const val API_KEY = "***REMOVED***"
         private const val CACHE_TTL_MS = 5 * 60 * 1000L
     }
 
