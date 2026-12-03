@@ -18,10 +18,17 @@ android {
         localProps.load(localPropsFile.inputStream())
     }
     val jamendoClientId = localProps.getProperty("JAMENDO_CLIENT_ID") ?: "mue_client"
+    val innertubeApiKey = (
+        localProps.getProperty("INNERTUBE_API_KEY")
+            ?: (project.findProperty("INNERTUBE_API_KEY") as? String)
+            ?: System.getenv("INNERTUBE_API_KEY")
+            ?: ""
+        ).trim().replace("\"", "\\\"")
 
     defaultConfig {
         minSdk = 26
         buildConfigField("String", "JAMENDO_CLIENT_ID", "\"$jamendoClientId\"")
+        buildConfigField("String", "INNERTUBE_API_KEY", "\"$innertubeApiKey\"")
     }
 
     buildFeatures {

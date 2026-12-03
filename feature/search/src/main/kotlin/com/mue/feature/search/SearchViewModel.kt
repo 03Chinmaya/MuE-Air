@@ -104,6 +104,10 @@ data class SearchUiState(
 )
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
+data class SearchNavEvent(val kind: Kind, val id: String) {
+    enum class Kind { ALBUM, ARTIST, PLAYLIST }
+}
+
 @HiltViewModel
 class SearchViewModel @Inject constructor(
     private val searchCoordinator: SearchCoordinator,
@@ -134,6 +138,13 @@ class SearchViewModel @Inject constructor(
 
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
+
+    private val _navEvents = MutableStateFlow<SearchNavEvent?>(null)
+    val navEvents: StateFlow<SearchNavEvent?> = _navEvents.asStateFlow()
+
+    fun consumeNavEvent() {
+        _navEvents.value = null
+    }
 
     fun clearError() {
         _error.value = null
@@ -1299,11 +1310,44 @@ class SearchViewModel @Inject constructor(
     }
 
     fun onHistoryItemClick(item: SearchHistoryItem) {
-        if (item.track != null || (item.type == "track" && item.id.isNotBlank())) {
-            playHistoryItem(item)
-        } else {
-            onQueryChange(item.title)
-            submitSearch()
+        when (item.type.lowercase()) {
+            "track" -> playHistoryItem(item)
+            "album" -> {
+                runCatching { android.util.Log.d("SearchNavEvent", "history click ALBUM id=${item.id}") }
+                _navEvents.value = SearchNavEvent(SearchNavEvent.Kind.ALBUM, item.id)
+            }
+            "artist" -> {
+                runCatching { android.util.Log.d("SearchNavEvent", "history click ARTIST id=${item.id}") }
+                _navEvents.value = SearchNavEvent(SearchNavEvent.Kind.ARTIST, item.id)
+            }
+            "playlist" -> {
+                runCatching { android.util.Log.d("SearchNavEvent", "history click PLAYLIST id=${item.id}") }
+                _navEvents.value = SearchNavEvent(SearchNavEvent.Kind.PLAYLIST, item.id)
+            }
+            else -> {
+                onQueryChange(item.title)
+                submitSearch()
+            }
+        }
+    }
+
+    fun recordEntityClick(
+        type: String,
+        id: String,
+        title: String,
+        subtitle: String? = null,
+        artworkUrl: String? = null
+    ) {
+        if (id.isBlank()) return
+        viewModelScope.launch {
+            searchHistoryRepository.addSearch(
+                query = title.ifBlank { id },
+                type = type,
+                artworkUrl = artworkUrl,
+                title = title.ifBlank { id },
+                subtitle = subtitle,
+                id = id
+            )
         }
     }
 

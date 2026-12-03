@@ -11,7 +11,14 @@ import * as schema from './schema.js';
 
 dotenv.config();
 
-const runtimeUrl = process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/postgres';
+const runtimeUrl = process.env.DATABASE_URL || (() => {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('DATABASE_URL required in production');
+  }
+  const devUrl = process.env.DEV_DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/postgres';
+  console.warn('[DEV] using local default DB (no credentials)');
+  return devUrl;
+})();
 const migrationUrl = process.env.DATABASE_URL_DIRECT || process.env.DATABASE_URL || runtimeUrl;
 const authUrl = process.env.DATABASE_URL_AUTH || runtimeUrl;
 

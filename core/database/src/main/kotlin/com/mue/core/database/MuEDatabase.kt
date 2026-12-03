@@ -28,7 +28,7 @@ import androidx.room.RoomDatabase
         QuickPicksEntity::class,
         HomeCacheEntity::class
     ],
-    version = 18,
+    version = 19,
     exportSchema = false
 )
 abstract class MuEDatabase : RoomDatabase() {

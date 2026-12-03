@@ -80,7 +80,11 @@ class SearchHistoryRepository @Inject constructor(
         }
     }
 
-    private fun normalizeKey(raw: String): String = raw.trim().lowercase()
+    internal fun normalizeKey(raw: String): String =
+        raw.trim()
+            .lowercase()
+            .replace(Regex("\\s+"), " ")
+            .replace(Regex("[^\\p{L}\\p{N} ]"), "")
 
     fun observeRecent(): Flow<List<Track>> =
         searchHistoryDao.observeRecent()
@@ -141,16 +145,21 @@ class SearchHistoryRepository @Inject constructor(
         runCatching { migrateLegacyIfNeeded() }
 
         val now = System.currentTimeMillis()
-        val targetId = id ?: trimmed
+        val normalizedType = type.trim().lowercase().ifEmpty { "query" }
+        val targetId = if (normalizedType == "query") {
+            key
+        } else {
+            id?.trim()?.takeIf { it.isNotEmpty() } ?: key
+        }
         val displayTitle = title ?: trimmed
-        val displaySubtitle = subtitle ?: if (type.equals("artist", ignoreCase = true)) "Artist" else "Song"
+        val displaySubtitle = subtitle ?: if (normalizedType == "artist") "Artist" else "Song"
 
         searchHistoryDao.upsert(
             SearchHistoryEntity(
                 query = key,
                 title = displayTitle,
                 subtitle = displaySubtitle,
-                type = type,
+                type = normalizedType,
                 artworkUrl = artworkUrl,
                 id = targetId,
                 timestamp = now,
@@ -176,7 +185,8 @@ class SearchHistoryRepository @Inject constructor(
                 artworkUrl = track.artworkUrl,
                 id = track.id,
                 timestamp = now,
-                lastPlayedAt = now,
+                // +1ms tiebreaker so a played track outranks a text query inserted in the same millisecond
+                lastPlayedAt = now + 1L,
                 trackJson = encodeTrack(track)
             )
         )
@@ -185,6 +195,10 @@ class SearchHistoryRepository @Inject constructor(
 
     suspend fun removeSearch(query: String) {
         searchHistoryDao.remove(normalizeKey(query))
+    }
+
+    suspend fun removeItem(type: String, id: String) {
+        searchHistoryDao.removeByKey(type, id)
     }
 
     suspend fun clearHistory() {

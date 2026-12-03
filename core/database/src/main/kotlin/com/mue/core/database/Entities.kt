@@ -244,9 +244,12 @@ data class FollowedArtistEntity(
     val followedAt: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "search_history")
+@Entity(
+    tableName = "search_history",
+    primaryKeys = ["type", "id"]
+)
 data class SearchHistoryEntity(
-    @PrimaryKey val query: String,
+    val query: String,
     val title: String,
     val subtitle: String,
     val type: String,

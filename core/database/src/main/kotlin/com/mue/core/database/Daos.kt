@@ -11,6 +11,9 @@ interface SongDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(songs: List<SongEntity>)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(song: SongEntity): Long
+
     @Query("SELECT * FROM songs ORDER BY id DESC LIMIT 20")
     fun getRecentSongs(): Flow<List<SongEntity>>
 
@@ -56,6 +59,9 @@ interface AudioCacheDao {
 
     @Query("DELETE FROM audio_cache WHERE songId = :songId")
     suspend fun deleteBySongId(songId: String)
+
+    @Query("UPDATE audio_cache SET lastAccessedAt = :timestamp WHERE songId = :songId")
+    suspend fun touch(songId: String, timestamp: Long = System.currentTimeMillis())
 
     @Query("DELETE FROM audio_cache")
     suspend fun deleteAll()
@@ -401,7 +407,21 @@ interface FollowedArtistDao {
 
 @Dao
 interface SearchHistoryDao {
-    @Query("SELECT * FROM search_history ORDER BY lastPlayedAt DESC LIMIT 20")
+    @Query(
+        """
+        SELECT * FROM search_history
+        ORDER BY
+            CASE type
+                WHEN 'track' THEN 2
+                WHEN 'album' THEN 2
+                WHEN 'artist' THEN 2
+                WHEN 'playlist' THEN 2
+                ELSE 1
+            END DESC,
+            lastPlayedAt DESC
+        LIMIT 20
+        """
+    )
     fun observeRecent(): Flow<List<SearchHistoryEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -410,12 +430,32 @@ interface SearchHistoryDao {
     @Query("DELETE FROM search_history WHERE query = :q")
     suspend fun remove(q: String)
 
+    @Query("DELETE FROM search_history WHERE type = :type AND id = :id")
+    suspend fun removeByKey(type: String, id: String)
+
     @Query("DELETE FROM search_history")
     suspend fun clear()
 
     @Query("SELECT COUNT(*) FROM search_history")
     suspend fun count(): Int
 
-    @Query("DELETE FROM search_history WHERE query NOT IN (SELECT query FROM search_history ORDER BY lastPlayedAt DESC LIMIT 20)")
+    @Query(
+        """
+        DELETE FROM search_history
+        WHERE rowid NOT IN (
+            SELECT rowid FROM search_history
+            ORDER BY
+                CASE type
+                    WHEN 'track' THEN 2
+                    WHEN 'album' THEN 2
+                    WHEN 'artist' THEN 2
+                    WHEN 'playlist' THEN 2
+                    ELSE 1
+                END DESC,
+                lastPlayedAt DESC
+            LIMIT 20
+        )
+        """
+    )
     suspend fun trimTo20()
 }

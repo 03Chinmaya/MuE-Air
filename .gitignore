@@ -18,14 +18,22 @@ web-build/
 
 # Environment and secrets
 .env
+.env.*
+!.env.example
 .env.local
 .env.*.local
+server/.env
+server/.env.*
+!server/.env.example
 *.pem
 *.key
 *.keystore
 *.jks
+*.p12
 credentials.json
 local.properties
+local.properties.*
+!local.properties.example
 google-services.json
 
 # IDE / OS

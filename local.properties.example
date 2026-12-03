@@ -1,0 +1,4 @@
+# Copy to local.properties and fill real values.
+# NEVER commit local.properties.
+sdk.dir=C:\\Users\\<you>\\AppData\\Local\\Android\\Sdk
+INNERTUBE_API_KEY=<paste-local-key-here>

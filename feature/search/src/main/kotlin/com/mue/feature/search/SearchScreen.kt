@@ -123,6 +123,17 @@ fun SearchScreen(
     val context = LocalContext.current
     val listState = rememberLazyListState()
     val reselectFlow = LocalTabReselectFlow.current
+    val navEvent by viewModel.navEvents.collectAsStateWithLifecycle()
+
+    androidx.compose.runtime.LaunchedEffect(navEvent) {
+        val ev = navEvent ?: return@LaunchedEffect
+        when (ev.kind) {
+            SearchNavEvent.Kind.ALBUM -> onNavigateToAlbum("album/${ev.id}")
+            SearchNavEvent.Kind.ARTIST -> onNavigateToArtist(ev.id)
+            SearchNavEvent.Kind.PLAYLIST -> onNavigateToPlaylist("playlist/${ev.id}")
+        }
+        viewModel.consumeNavEvent()
+    }
 
     androidx.compose.runtime.LaunchedEffect(reselectFlow) {
         reselectFlow?.collect { route ->
@@ -606,8 +617,26 @@ private fun TopResultSlot(
             topResult = activeTopResult,
             onPlayTrack = { track -> onTrackClick(track) },
             onAddTrack = { track -> viewModel.addToQueue(track) },
-            onArtistClick = onNavigateToArtist,
-            onAlbumClick = { albumId -> onNavigateToAlbum("album/$albumId") },
+            onArtistClick = { route ->
+                if (activeTopResult is TopResult.ArtistResult) {
+                    val a = activeTopResult.artist
+                    viewModel.recordEntityClick("artist", a.id, a.name, a.subscribers ?: "Artist", a.artworkUrl)
+                }
+                onNavigateToArtist(route)
+            },
+            onAlbumClick = { albumId ->
+                if (activeTopResult is TopResult.AlbumResult) {
+                    val alb = activeTopResult.album
+                    viewModel.recordEntityClick(
+                        "album",
+                        albumId,
+                        alb.title ?: alb.name ?: "Album",
+                        alb.subtitle ?: "Album",
+                        alb.artworkUrl
+                    )
+                }
+                onNavigateToAlbum("album/$albumId")
+            },
             intent = searchIntent,
             intentLabel = SearchIntent.topResultKind(searchIntent)
         )
@@ -930,7 +959,10 @@ private fun SearchResultsSlot(
                                         artworkUrl = album.artworkUrl,
                                         onClick = {
                                             val albumId = album.id ?: ""
-                                            val title = android.net.Uri.encode(album.title ?: album.name ?: "")
+                                            val rawTitle = album.title ?: album.name ?: ""
+                                            val rawSubtitle = album.subtitle ?: (album.year?.let { "$it" } ?: "Album")
+                                            viewModel.recordEntityClick("album", albumId, rawTitle, rawSubtitle, album.artworkUrl)
+                                            val title = android.net.Uri.encode(rawTitle)
                                             val art = android.net.Uri.encode(album.artworkUrl ?: "")
                                             val artist = android.net.Uri.encode(album.subtitle ?: "")
                                             val type = if (album.title?.contains("EP", ignoreCase = true) == true) "ep" else "album"
@@ -963,6 +995,13 @@ private fun SearchResultsSlot(
                                         imageUrl = artist.artworkUrl,
                                         role = artist.subscribers ?: "Artist",
                                         onClick = {
+                                            viewModel.recordEntityClick(
+                                                "artist",
+                                                artist.id,
+                                                artist.name,
+                                                artist.subscribers ?: "Artist",
+                                                artist.artworkUrl
+                                            )
                                             val name = android.net.Uri.encode(artist.name)
                                             val subs = artist.subscribers?.let { android.net.Uri.encode(it) } ?: ""
                                             val art = artist.artworkUrl?.let { android.net.Uri.encode(it) } ?: ""
@@ -997,9 +1036,13 @@ private fun SearchResultsSlot(
                                         artworkUrl = playlist.artworkUrl ?: playlist.thumbnail,
                                         onClick = {
                                             val playlistId = playlist.id ?: ""
-                                            val title = android.net.Uri.encode(playlist.title ?: playlist.name ?: "")
-                                            val art = android.net.Uri.encode(playlist.artworkUrl ?: playlist.thumbnail ?: "")
-                                            val author = android.net.Uri.encode(playlist.subtitle ?: playlist.author ?: "")
+                                            val rawTitle = playlist.title ?: playlist.name ?: ""
+                                            val rawAuthor = playlist.subtitle ?: playlist.author ?: ""
+                                            val rawArt = playlist.artworkUrl ?: playlist.thumbnail
+                                            viewModel.recordEntityClick("playlist", playlistId, rawTitle, rawAuthor.ifBlank { "Playlist" }, rawArt)
+                                            val title = android.net.Uri.encode(rawTitle)
+                                            val art = android.net.Uri.encode(rawArt ?: "")
+                                            val author = android.net.Uri.encode(rawAuthor)
                                             onNavigateToPlaylist("playlist/$playlistId?title=$title&art=$art&author=$author")
                                         },
                                         modifier = Modifier.size(150.dp)
@@ -1066,6 +1109,7 @@ private fun SearchResultsSlot(
                                     artworkUrl = albumTrack.artworkUrl,
                                     onClick = {
                                         val albumId = albumTrack.id
+                                        viewModel.recordEntityClick("album", albumId, albumTrack.title, albumTrack.artist, albumTrack.artworkUrl)
                                         val title = android.net.Uri.encode(albumTrack.title)
                                         val art = android.net.Uri.encode(albumTrack.artworkUrl ?: "")
                                         val artist = android.net.Uri.encode(albumTrack.artist)
@@ -1098,6 +1142,7 @@ private fun SearchResultsSlot(
                                     artworkUrl = playlistTrack.artworkUrl,
                                     onClick = {
                                         val playlistId = playlistTrack.id
+                                        viewModel.recordEntityClick("playlist", playlistId, playlistTrack.title, playlistTrack.artist, playlistTrack.artworkUrl)
                                         val title = android.net.Uri.encode(playlistTrack.title)
                                         val art = android.net.Uri.encode(playlistTrack.artworkUrl ?: "")
                                         val author = android.net.Uri.encode(playlistTrack.artist)
@@ -1121,6 +1166,13 @@ private fun SearchResultsSlot(
                                 .fillMaxWidth()
                                 .applePressEffect()
                                 .clickable {
+                                    viewModel.recordEntityClick(
+                                        "artist",
+                                        artist.id,
+                                        artist.name,
+                                        artist.subscribers ?: "Artist",
+                                        artist.artworkUrl
+                                    )
                                     val name = android.net.Uri.encode(artist.name)
                                     val subs = artist.subscribers?.let { android.net.Uri.encode(it) } ?: ""
                                     val art = artist.artworkUrl?.let { android.net.Uri.encode(it) } ?: ""

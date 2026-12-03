@@ -48,6 +48,12 @@ class InnerTubeXProvider @Inject constructor(
         private const val CACHE_TTL_MS = 5 * 60 * 1000L
     }
 
+    init {
+        if (BuildConfig.INNERTUBE_API_KEY.length < 30) {
+            Log.w(TAG, "INNERTUBE_API_KEY missing or too short (<30 chars) — set it in local.properties or env")
+        }
+    }
+
     private data class CachedSearch(
         val tracks: List<Track>,
         val didYouMean: DidYouMean?,
@@ -117,8 +123,12 @@ class InnerTubeXProvider @Inject constructor(
 
     private suspend fun postInnerTube(endpoint: String, bodyJson: String): JsonObject? = withContext(Dispatchers.IO) {
         postInnerTubeOverride?.let { return@withContext it(endpoint, bodyJson) }
+        val apiKey = BuildConfig.INNERTUBE_API_KEY
+        require(apiKey.isNotBlank()) {
+            "INNERTUBE_API_KEY missing — set it in local.properties or env"
+        }
         try {
-            val response: HttpResponse = httpClient.post("$BASE_URL/$endpoint?key=$API_KEY&prettyPrint=false") {
+            val response: HttpResponse = httpClient.post("$BASE_URL/$endpoint?key=$apiKey&prettyPrint=false") {
                 contentType(ContentType.Application.Json)
                 headers {
                     append("User-Agent", USER_AGENT)
