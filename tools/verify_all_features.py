@@ -454,6 +454,47 @@ def test_device(device_id, results_table=None, only="all"):
             print("[PASS] Tapped Playlists Chip")
             record("Tapped Playlists Chip", pl_ok, f"playlists_list_layout={'pass' if pl_ok else 'fail'} rows={pl_rows}")
 
+    # Phase 10.9.6: Search pagination check (Songs tab scroll loads more items)
+    def _visible_song_titles(tree):
+        titles = []
+        for n in tree.iter("node"):
+            t = (n.attrib.get("text") or "").strip()
+            c = get_center(n)
+            if (
+                t
+                and c is not None
+                and 520 < c[1] < 1850
+                and t not in ("All", "Songs", "Albums", "Artists", "Playlists", "Videos", "Search", "Home", "Listen", "Library")
+            ):
+                titles.append(t)
+        return titles
+
+    songs_chip = find_nodes(last_root, text="Songs")
+    if songs_chip:
+        sc_center = get_center(songs_chip[0])
+        if sc_center:
+            run_adb(device_id, ["shell", "input", "tap", str(sc_center[0]), str(sc_center[1])])
+            time.sleep(2.0)
+            r_songs_0 = dump_ui_with_retry(device_id)
+            seen_titles = list(dict.fromkeys(_visible_song_titles(r_songs_0)))
+            n0 = len(seen_titles)
+            for _ in range(4):
+                run_adb(device_id, ["shell", "input", "swipe", "540", "1700", "540", "400", "350"])
+                time.sleep(0.8)
+                r_mid = dump_ui_with_retry(device_id)
+                for title in _visible_song_titles(r_mid):
+                    if title not in seen_titles:
+                        seen_titles.append(title)
+            time.sleep(2.0)
+            r_songs_1 = dump_ui_with_retry(device_id)
+            for title in _visible_song_titles(r_songs_1):
+                if title not in seen_titles:
+                    seen_titles.append(title)
+            n1 = len(seen_titles)
+            pag_ok = n1 > n0 and len(seen_titles) == len(set(seen_titles))
+            print(f"[{'PASS' if pag_ok else 'FAIL'}] Phase 10.9.6 search pagination: rows_before={n0}, rows_after={n1}")
+            record("Phase 10.9.6 search pagination", pag_ok, f"search_pagination={'pass' if pag_ok else 'fail'} rows_before={n0} rows_after={n1}")
+
     # Phase 8.9: verify case-folded search history persistence across force-stop
     run_adb(device_id, ["shell", "am", "force-stop", "com.mueair.app"])
     run_adb(device_id, ["shell", "am", "start", "-W", "-n", "com.mueair.app/com.mue.app.MainActivity"], timeout=30)

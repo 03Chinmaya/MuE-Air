@@ -94,13 +94,23 @@ data class DidYouMeanState(
     val fromShowingResultsFor: Boolean = false
 )
 
+data class CategoryPage(
+    val items: List<Any> = emptyList(),
+    val continuation: String? = null,
+    val isLoadingMore: Boolean = false,
+    val hasMore: Boolean = false,
+    val winnerProvider: String? = null,
+    val errorPage: Boolean = false
+)
+
 data class SearchUiState(
     val topResult: TopResult? = null,
     val songs: List<Track> = emptyList(),
     val videos: List<Track> = emptyList(),
     val albums: List<Track> = emptyList(),
     val artists: List<YtmArtistSearchItemDto> = emptyList(),
-    val playlists: List<Track> = emptyList()
+    val playlists: List<Track> = emptyList(),
+    val pages: Map<SearchCategory, CategoryPage> = emptyMap()
 )
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
@@ -605,6 +615,8 @@ class SearchViewModel @Inject constructor(
                 var resolvedPlaylistTracks: List<Track> = emptyList()
                 var resolvedTop: TopResult? = null
                 var coordinatorNonEmpty = false
+                var resolvedWinnerProvider: String? = null
+                var resolvedContinuations: Map<String, String?> = emptyMap()
 
                 fun publishSnapshotLocked(stopSpinner: Boolean = false) {
                     val all = SearchAllResults(
@@ -614,15 +626,83 @@ class SearchViewModel @Inject constructor(
                         albums = resolvedAlbums,
                         artists = resolvedArtists,
                         playlists = resolvedPlaylists,
-                        continuations = fullSearch?.continuations
+                        continuations = resolvedContinuations.ifEmpty { fullSearch?.continuations }
                     )
+                    val songsToken = resolvedContinuations["songs"]
+                        ?: resolvedContinuations["all"]
+                        ?: fullSearch?.continuations?.get("songs")
+                        ?: fullSearch?.continuation
+                    val videosToken = resolvedContinuations["videos"] ?: fullSearch?.continuations?.get("videos")
+                    val albumsToken = resolvedContinuations["albums"] ?: fullSearch?.continuations?.get("albums")
+                    val playlistsToken = resolvedContinuations["playlists"] ?: fullSearch?.continuations?.get("playlists")
+                    val winner = resolvedWinnerProvider ?: if (fullSearch != null) "server-youtubei" else null
+                    val existingPages = _uiState.value.pages
+                    val updatedPages = existingPages.toMutableMap().apply {
+                        put(
+                            SearchCategory.SONGS,
+                            CategoryPage(
+                                items = resolvedSongs,
+                                continuation = songsToken,
+                                isLoadingMore = false,
+                                hasMore = !songsToken.isNullOrBlank(),
+                                winnerProvider = winner
+                            )
+                        )
+                        if (resolvedVideos.isNotEmpty()) {
+                            put(
+                                SearchCategory.VIDEOS,
+                                CategoryPage(
+                                    items = resolvedVideos,
+                                    continuation = videosToken,
+                                    isLoadingMore = false,
+                                    hasMore = !videosToken.isNullOrBlank(),
+                                    winnerProvider = winner
+                                )
+                            )
+                        }
+                        if (resolvedAlbumTracks.isNotEmpty()) {
+                            put(
+                                SearchCategory.ALBUMS,
+                                CategoryPage(
+                                    items = resolvedAlbumTracks,
+                                    continuation = albumsToken,
+                                    isLoadingMore = false,
+                                    hasMore = !albumsToken.isNullOrBlank(),
+                                    winnerProvider = winner
+                                )
+                            )
+                        }
+                        if (resolvedPlaylistTracks.isNotEmpty()) {
+                            put(
+                                SearchCategory.PLAYLISTS,
+                                CategoryPage(
+                                    items = resolvedPlaylistTracks,
+                                    continuation = playlistsToken,
+                                    isLoadingMore = false,
+                                    hasMore = !playlistsToken.isNullOrBlank(),
+                                    winnerProvider = winner
+                                )
+                            )
+                        }
+                        put(
+                            SearchCategory.ARTISTS,
+                            CategoryPage(
+                                items = resolvedArtists,
+                                continuation = null,
+                                isLoadingMore = false,
+                                hasMore = false,
+                                winnerProvider = null
+                            )
+                        )
+                    }
                     val newUi = SearchUiState(
                         topResult = resolvedTop,
                         songs = resolvedSongs,
                         videos = resolvedVideos,
                         albums = resolvedAlbumTracks,
                         artists = resolvedArtists,
-                        playlists = resolvedPlaylistTracks
+                        playlists = resolvedPlaylistTracks,
+                        pages = updatedPages
                     )
                     _songsResults.value = resolvedSongs
                     _videosResults.value = resolvedVideos
@@ -648,10 +728,11 @@ class SearchViewModel @Inject constructor(
                     }
                 }
 
-                searchCoordinator.search(cleanQ, filter = null).collect { tracks ->
+                searchCoordinator.searchPaged(cleanQ, filter = null).collect { paged ->
+                    val tracks = paged.items
                     if (tracks.isNotEmpty()) {
                         coordinatorNonEmpty = true
-                        android.util.Log.d("SearchVM", "source=coordinator filter=all n=${tracks.size}")
+                        android.util.Log.d("SearchVM", "source=coordinator filter=all n=${tracks.size} winner=${paged.winnerProvider}")
                         val songsReadyMs = SystemClock.elapsedRealtime()
                         android.util.Log.d(
                             "SearchViewModel",
@@ -659,6 +740,12 @@ class SearchViewModel @Inject constructor(
                         )
                         stateMutex.withLock {
                             resolvedSongs = tracks
+                            if (paged.winnerProvider != "local" && paged.winnerProvider != "none") {
+                                resolvedWinnerProvider = paged.winnerProvider
+                            }
+                            if (paged.continuations.isNotEmpty()) {
+                                resolvedContinuations = paged.continuations
+                            }
                             resolvedTop = reconcileTopResult(fullSearch, resolvedSongs.firstOrNull())
                             publishSnapshotLocked(stopSpinner = true)
                         }
@@ -1143,6 +1230,7 @@ class SearchViewModel @Inject constructor(
         if (trimmed != previousTrimmed) {
             lastSubmittedQuery = null
             _isQueryPending.value = trimmed.length >= 2
+            _uiState.value = _uiState.value.copy(pages = emptyMap())
         }
 
         // Auto-reset category to ALL when search term changes significantly
@@ -1255,27 +1343,50 @@ class SearchViewModel @Inject constructor(
         _selectedCategory.value = category
         applyCategoryFromUiState(category, _uiState.value)
 
+        if (category == SearchCategory.ARTISTS) {
+            android.util.Log.d("SearchViewModel", "artists.hasMore=false (server lacks continuation)")
+            val artistPage = CategoryPage(
+                items = _uiState.value.artists,
+                continuation = null,
+                isLoadingMore = false,
+                hasMore = false,
+                winnerProvider = null
+            )
+            _uiState.value = _uiState.value.copy(pages = _uiState.value.pages + (SearchCategory.ARTISTS to artistPage))
+            return
+        }
+
         val q = _query.value.trim()
-        if (q.length < 2 || category == SearchCategory.ALL || category == SearchCategory.ARTISTS) return
+        if (q.length < 2 || category == SearchCategory.ALL) return
         val filter = category.name.lowercase()
+        val existingPage = _uiState.value.pages[category]
         val alreadyPopulated = when (category) {
-            SearchCategory.VIDEOS -> _uiState.value.videos.isNotEmpty()
-            SearchCategory.ALBUMS -> _uiState.value.albums.isNotEmpty()
-            SearchCategory.PLAYLISTS -> _uiState.value.playlists.isNotEmpty()
+            SearchCategory.VIDEOS -> _uiState.value.videos.isNotEmpty() && existingPage != null
+            SearchCategory.ALBUMS -> _uiState.value.albums.isNotEmpty() && existingPage != null
+            SearchCategory.PLAYLISTS -> _uiState.value.playlists.isNotEmpty() && existingPage != null
             SearchCategory.SONGS -> false
             else -> true
         }
         if (alreadyPopulated) return
 
         viewModelScope.launch {
-            searchCoordinator.search(q, filter = filter).collect { tracks ->
+            searchCoordinator.searchPaged(q, filter = filter).collect { paged ->
+                val tracks = paged.items
                 if (tracks.isNotEmpty() && _query.value.trim() == q) {
-                    android.util.Log.d("SearchVM", "source=coordinator filter=$filter n=${tracks.size}")
+                    val token = paged.continuations[filter] ?: paged.continuations["all"]
+                    val page = CategoryPage(
+                        items = tracks,
+                        continuation = token,
+                        isLoadingMore = false,
+                        hasMore = !token.isNullOrBlank(),
+                        winnerProvider = paged.winnerProvider.takeIf { it != "local" && it != "none" }
+                    )
+                    android.util.Log.d("SearchVM", "source=coordinator filter=$filter n=${tracks.size} winner=${paged.winnerProvider} hasMore=${page.hasMore}")
                     val updated = when (category) {
-                        SearchCategory.SONGS -> _uiState.value.copy(songs = tracks)
-                        SearchCategory.VIDEOS -> _uiState.value.copy(videos = tracks)
-                        SearchCategory.ALBUMS -> _uiState.value.copy(albums = tracks)
-                        SearchCategory.PLAYLISTS -> _uiState.value.copy(playlists = tracks)
+                        SearchCategory.SONGS -> _uiState.value.copy(songs = tracks, pages = _uiState.value.pages + (category to page))
+                        SearchCategory.VIDEOS -> _uiState.value.copy(videos = tracks, pages = _uiState.value.pages + (category to page))
+                        SearchCategory.ALBUMS -> _uiState.value.copy(albums = tracks, pages = _uiState.value.pages + (category to page))
+                        SearchCategory.PLAYLISTS -> _uiState.value.copy(playlists = tracks, pages = _uiState.value.pages + (category to page))
                         else -> _uiState.value
                     }
                     _uiState.value = updated
@@ -1283,6 +1394,73 @@ class SearchViewModel @Inject constructor(
                         applyCategoryFromUiState(category, updated)
                     }
                 }
+            }
+        }
+    }
+
+    fun loadMore(category: SearchCategory) {
+        if (category == SearchCategory.ALL || category == SearchCategory.ARTISTS) return
+        val currentUi = _uiState.value
+        val page = currentUi.pages[category] ?: return
+        if (page.isLoadingMore || !page.hasMore) return
+        val token = page.continuation?.takeIf { it.isNotBlank() } ?: return
+        val winner = page.winnerProvider?.takeIf { it.isNotBlank() } ?: return
+        val q = _query.value.trim()
+        if (q.length < 2) return
+
+        val loadingPage = page.copy(isLoadingMore = true, errorPage = false)
+        _uiState.value = currentUi.copy(pages = currentUi.pages + (category to loadingPage))
+        android.util.Log.d("SearchViewModel", "loadMore category=${category.name.lowercase()} winner=$winner token=${token.take(12)}")
+
+        viewModelScope.launch {
+            try {
+                val filter = category.name.lowercase()
+                val next = searchCoordinator.loadMore(
+                    query = q,
+                    category = filter,
+                    winnerProvider = winner,
+                    token = token
+                )
+                if (_query.value.trim() != q) return@launch
+
+                val latestUi = _uiState.value
+                val existingList = when (category) {
+                    SearchCategory.SONGS -> latestUi.songs
+                    SearchCategory.VIDEOS -> latestUi.videos
+                    SearchCategory.ALBUMS -> latestUi.albums
+                    SearchCategory.PLAYLISTS -> latestUi.playlists
+                    else -> emptyList()
+                }
+                val seen = existingList.map { "${it.id}_${it.provider.name}" }.toHashSet()
+                val appended = next.items.filter { seen.add("${it.id}_${it.provider.name}") }
+                val merged = existingList + appended
+                val nextToken = next.continuations[filter] ?: next.continuations["all"]
+                val newPage = CategoryPage(
+                    items = merged,
+                    continuation = nextToken,
+                    isLoadingMore = false,
+                    hasMore = !nextToken.isNullOrBlank() && next.items.isNotEmpty(),
+                    winnerProvider = winner,
+                    errorPage = false
+                )
+                val updated = when (category) {
+                    SearchCategory.SONGS -> latestUi.copy(songs = merged, pages = latestUi.pages + (category to newPage))
+                    SearchCategory.VIDEOS -> latestUi.copy(videos = merged, pages = latestUi.pages + (category to newPage))
+                    SearchCategory.ALBUMS -> latestUi.copy(albums = merged, pages = latestUi.pages + (category to newPage))
+                    SearchCategory.PLAYLISTS -> latestUi.copy(playlists = merged, pages = latestUi.pages + (category to newPage))
+                    else -> latestUi
+                }
+                _uiState.value = updated
+                if (_selectedCategory.value == category) {
+                    applyCategoryFromUiState(category, updated)
+                }
+            } catch (_: Exception) {
+                if (_query.value.trim() != q) return@launch
+                val latestUi = _uiState.value
+                val latestPage = latestUi.pages[category] ?: return@launch
+                _uiState.value = latestUi.copy(
+                    pages = latestUi.pages + (category to latestPage.copy(isLoadingMore = false, errorPage = true))
+                )
             }
         }
     }

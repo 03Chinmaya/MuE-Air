@@ -308,22 +308,19 @@ class ServerYouTubeProvider @Inject constructor(
         return search(query, null)
     }
 
-    suspend fun search(query: String, filter: String? = null, engine: String? = null): List<Track> {
-        val encoded = URLEncoder.encode(query, StandardCharsets.UTF_8.name())
-        val filterParam = if (!filter.isNullOrBlank()) "&filter=$filter" else ""
-        val engineParam = if (!engine.isNullOrBlank()) "&engine=$engine" else ""
-        return try {
-            val responseBody = executeGet("/api/youtube/search?q=$encoded$filterParam$engineParam")
-            val parsed = json.decodeFromString<YtmSearchResponse>(responseBody)
-            when (filter) {
-                "albums" -> parsed.albums.map { it.toTrack() }
-                "playlists" -> parsed.playlists.map { it.toTrack() }
-                "videos" -> parsed.videos.map { it.toTrack() }.filter { !ContentQualityFilter.shouldReject(it, query) }
-                else -> parsed.tracks.map { it.toTrack() }.filter { !ContentQualityFilter.shouldReject(it, query) }
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse YTM search results for filter=$filter engine=$engine", e)
-            emptyList()
+    suspend fun search(
+        query: String,
+        filter: String? = null,
+        engine: String? = null,
+        continuation: String? = null
+    ): List<Track> {
+        val parsed = searchFull(query, filter = filter, engine = engine, continuation = continuation)
+            ?: return emptyList()
+        return when (filter?.lowercase()) {
+            "albums" -> parsed.albums.map { it.toTrack() }
+            "playlists" -> parsed.playlists.map { it.toTrack() }
+            "videos" -> parsed.videos.map { it.toTrack() }.filter { !ContentQualityFilter.shouldReject(it, query) }
+            else -> parsed.tracks.map { it.toTrack() }.filter { !ContentQualityFilter.shouldReject(it, query) }
         }
     }
 
@@ -360,13 +357,27 @@ class ServerYouTubeProvider @Inject constructor(
         }
     }
 
-    suspend fun searchFull(query: String): YtmSearchResponse? {
+    suspend fun searchFull(
+        query: String,
+        filter: String? = null,
+        engine: String? = null,
+        continuation: String? = null
+    ): YtmSearchResponse? {
         val encoded = URLEncoder.encode(query, StandardCharsets.UTF_8.name())
+        val filterParam = if (!filter.isNullOrBlank()) "&filter=$filter" else ""
+        val engineParam = if (!engine.isNullOrBlank()) "&engine=$engine" else ""
+        val contParam = if (!continuation.isNullOrBlank()) {
+            val encCont = URLEncoder.encode(continuation, StandardCharsets.UTF_8.name())
+            val cat = filter?.lowercase()?.takeIf { it.isNotBlank() } ?: "songs"
+            "&category=$cat&continuation=$encCont"
+        } else {
+            ""
+        }
         return try {
-            val responseBody = executeGet("/api/youtube/search?q=$encoded")
+            val responseBody = executeGet("/api/youtube/search?q=$encoded$filterParam$engineParam$contParam")
             json.decodeFromString<YtmSearchResponse>(responseBody)
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse full YTM search for $query", e)
+            Log.e(TAG, "Failed to parse full YTM search for $query filter=$filter", e)
             null
         }
     }

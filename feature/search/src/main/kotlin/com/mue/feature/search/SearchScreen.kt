@@ -55,6 +55,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -706,6 +707,7 @@ private fun SearchResultsSlot(
     val isQueryPending by viewModel.isQueryPending.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
     val allResults by viewModel.allResults.collectAsStateWithLifecycle()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
     val artistResults by viewModel.artistResults.collectAsStateWithLifecycle()
     val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
@@ -740,6 +742,29 @@ private fun SearchResultsSlot(
             SearchCategory.ALBUMS -> "No albums found for \"$query\""
             SearchCategory.ARTISTS -> "No artists found for \"$query\""
             SearchCategory.PLAYLISTS -> "No playlists found for \"$query\""
+        }
+
+        val activePage = uiState.pages[selectedCategory]
+        val shouldLoadMore by remember(selectedCategory, activePage) {
+            derivedStateOf {
+                if (selectedCategory == SearchCategory.ALL || selectedCategory == SearchCategory.ARTISTS) {
+                    false
+                } else {
+                    val page = activePage
+                    if (page == null || page.isLoadingMore || !page.hasMore) {
+                        false
+                    } else {
+                        val info = listState.layoutInfo
+                        val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                        info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 3
+                    }
+                }
+            }
+        }
+        LaunchedEffect(shouldLoadMore, selectedCategory) {
+            if (shouldLoadMore) {
+                viewModel.loadMore(selectedCategory)
+            }
         }
 
         // Scrollable Content
@@ -1209,6 +1234,38 @@ private fun SearchResultsSlot(
                             thickness = 0.5.dp,
                             modifier = Modifier.padding(start = 66.dp)
                         )
+                    }
+                }
+            }
+            if (selectedCategory != SearchCategory.ALL && selectedCategory != SearchCategory.ARTISTS) {
+                val page = uiState.pages[selectedCategory]
+                if (page?.isLoadingMore == true) {
+                    item(key = "pagination_loader") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                } else if (page?.errorPage == true) {
+                    item(key = "pagination_retry") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            TextButton(onClick = { viewModel.loadMore(selectedCategory) }) {
+                                Text("Retry")
+                            }
+                        }
                     }
                 }
             }

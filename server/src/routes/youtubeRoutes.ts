@@ -489,58 +489,136 @@ async function fetchFromInnertube(type: string, queryOrId: string = '', filter?:
     if (type === 'search') {
       if (continuation) {
         try {
+          const cat = (filter || 'songs').toLowerCase();
           const nextData = await yt.actions.execute('/search', { continuation, parse: true });
           const feed = new Mixins.Feed(yt.actions, nextData, true);
           const continuationItems = feed.memo?.get('ContinuationItem');
-          const nextContinuation = (continuationItems?.[0] as any)?.endpoint?.payload?.token || null;
+          const nextContinuation =
+            (continuationItems?.[0] as any)?.endpoint?.payload?.token ||
+            (feed as any)?.continuation ||
+            null;
 
-          const rawTracks = (feed.videos || []).map((v: any) => {
-            const author = v.author?.name || v.author?.toString() || 'Unknown Artist';
-            const meta = extractYtmItemMetadata(v);
-            return {
-              videoId: v.id,
-              title: v.title?.text || v.title?.toString() || 'Unknown Title',
-              artist: author,
-              artists: [author],
-              artworkUrl: v.thumbnails?.[0]?.url || `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg`,
-              duration: v.duration?.seconds || 180,
-              provider: 'youtube_music',
-              videoType: meta.videoType,
-              artistChannelId: meta.artistChannelId,
-              albumId: meta.albumId,
-            };
-          });
+          let tracks: any[] = [];
+          let albums: any[] = [];
+          let playlists: any[] = [];
+          let artists: any[] = [];
+          let videos: any[] = [];
 
-          const seen = new Set<string>();
-          const uniqueRawTracks = rawTracks.filter((t: any) => {
-            const key = normalizeTrackDedupeKey(t.title, t.artists || t.artist);
-            if (seen.has(key)) return false;
-            seen.add(key);
-            return true;
-          });
-          const qualityTracks = uniqueRawTracks
-            .map((t: any) => {
-              const { contentType, score } = ContentQualityService.classify(t, false, queryOrId);
-              return { ...t, contentType, score };
-            })
-            .filter((t: any) => t.contentType !== 'ai_generated' && t.contentType !== 'creator_long_mix' && t.score > 10);
-          const tracks = await enrichTracksWithJioSaavn(qualityTracks);
+          if (cat === 'albums') {
+            const items = extractShelfItems(nextData, 'album');
+            const rawAlbums = items.length > 0 ? items : (feed.videos || []);
+            albums = rawAlbums.map((a: any) => ({
+              id: a.id || a.album_id || a.content_id,
+              title: a.title?.text || a.title?.toString() || a.name || 'Featured Album',
+              subtitle: a.author?.name || a.author?.toString() || a.artists?.[0]?.name || a.year?.text || a.year?.toString() || 'Album',
+              year: a.year?.text || a.year?.toString() || a.year || undefined,
+              artworkUrl: a.thumbnails?.[0]?.url || a.thumbnail?.contents?.[0]?.url || a.thumbnails?.[a.thumbnails.length - 1]?.url || '',
+              type: 'album',
+            })).filter((a: any) => Boolean(a.id));
+          } else if (cat === 'playlists') {
+            const items = extractShelfItems(nextData, 'playlist');
+            const rawPlaylists = items.length > 0 ? items : (feed.videos || []);
+            playlists = rawPlaylists.map((p: any) => ({
+              id: p.id || p.playlist_id || p.content_id,
+              title: p.title?.text || p.title?.toString() || p.name || 'Featured Playlist',
+              subtitle: p.author?.name || p.author?.toString() || p.authors?.[0]?.name || 'Playlist',
+              author: p.author?.name || p.author?.toString() || p.authors?.[0]?.name || 'Playlist',
+              artworkUrl: p.thumbnails?.[0]?.url || p.thumbnail?.contents?.[0]?.url || p.thumbnails?.[p.thumbnails.length - 1]?.url || '',
+              thumbnail: p.thumbnails?.[0]?.url || p.thumbnail?.contents?.[0]?.url || '',
+              type: 'playlist',
+            })).filter((p: any) => Boolean(p.id));
+          } else if (cat === 'artists') {
+            const items = extractShelfItems(nextData, 'artist');
+            for (const item of items) {
+              const artistId = item.id || item.endpoint?.payload?.browseId;
+              const name = item.name || item.title?.text || item.flex_columns?.[0]?.title?.text;
+              const subscribers = item.subscribers || item.subtitle?.text || item.flex_columns?.[1]?.title?.text || '';
+              const thumbnails = item.thumbnail?.contents || item.thumbnails || [];
+              const artworkUrl = thumbnails?.[0]?.url || thumbnails?.[thumbnails.length - 1]?.url || '';
+              if (artistId && name) {
+                artists.push({ id: artistId, name, subscribers, thumbnails, artworkUrl, type: 'artist' });
+              }
+            }
+          } else if (cat === 'videos') {
+            const items = extractShelfItems(nextData, 'video');
+            const rawVideos = items.length > 0 ? items : (feed.videos || []);
+            videos = rawVideos.map((v: any) => {
+              const author = v.artists?.[0]?.name || v.author?.name || v.author?.toString() || 'YouTube Music';
+              const vidId = v.id || v.videoId;
+              return {
+                videoId: vidId,
+                id: vidId,
+                title: v.title?.text || v.title?.toString() || v.name || 'Unknown Video',
+                artist: author,
+                artists: [author],
+                artworkUrl: v.thumbnails?.[0]?.url || (vidId ? `https://i.ytimg.com/vi/${vidId}/hqdefault.jpg` : ''),
+                duration: v.duration?.seconds || v.duration || 180,
+                durationMs: (v.duration?.seconds || v.duration || 180) * 1000,
+                provider: 'youtube_music',
+              };
+            }).filter((v: any) => Boolean(v.id));
+            tracks = videos;
+          } else {
+            const rawTracks = (feed.videos || []).map((v: any) => {
+              const author = v.author?.name || v.author?.toString() || 'Unknown Artist';
+              const meta = extractYtmItemMetadata(v);
+              return {
+                videoId: v.id,
+                id: v.id,
+                title: v.title?.text || v.title?.toString() || 'Unknown Title',
+                artist: author,
+                artists: [author],
+                artworkUrl: v.thumbnails?.[0]?.url || `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg`,
+                duration: v.duration?.seconds || 180,
+                provider: 'youtube_music',
+                videoType: meta.videoType,
+                artistChannelId: meta.artistChannelId,
+                albumId: meta.albumId,
+              };
+            });
+
+            const seen = new Set<string>();
+            const uniqueRawTracks = rawTracks.filter((t: any) => {
+              const key = normalizeTrackDedupeKey(t.title, t.artists || t.artist);
+              if (seen.has(key)) return false;
+              seen.add(key);
+              return true;
+            });
+            const qualityTracks = uniqueRawTracks
+              .map((t: any) => {
+                const { contentType, score } = ContentQualityService.classify(t, false, queryOrId);
+                return { ...t, contentType, score };
+              })
+              .filter((t: any) => t.contentType !== 'ai_generated' && t.contentType !== 'creator_long_mix' && t.score > 10);
+            tracks = await enrichTracksWithJioSaavn(qualityTracks);
+          }
+
           return {
             tracks,
-            albums: [],
-            playlists: [],
-            artists: [],
+            videos,
+            albums,
+            playlists,
+            artists,
             continuation: nextContinuation,
+            continuations: {
+              songs: cat === 'songs' ? nextContinuation : null,
+              albums: cat === 'albums' ? nextContinuation : null,
+              artists: cat === 'artists' ? nextContinuation : null,
+              playlists: cat === 'playlists' ? nextContinuation : null,
+              videos: cat === 'videos' ? nextContinuation : null,
+            },
             query: queryOrId,
           };
         } catch (err) {
           console.warn('[fetchYtmData] Continuation fetch failed:', err);
           return {
             tracks: [],
+            videos: [],
             albums: [],
             playlists: [],
             artists: [],
             continuation: null,
+            continuations: { songs: null, albums: null, artists: null, playlists: null, videos: null },
             query: queryOrId,
           };
         }
@@ -909,6 +987,11 @@ async function fetchFromInnertube(type: string, queryOrId: string = '', filter?:
         }
       }
 
+      const extractShelfContinuation = (res: any): string | null =>
+        (res?.memo?.get('ContinuationItem')?.[0] as any)?.endpoint?.payload?.token ||
+        res?.continuation ||
+        null;
+
       return {
         tracks: enrichedTracks,
         videos,
@@ -916,6 +999,13 @@ async function fetchFromInnertube(type: string, queryOrId: string = '', filter?:
         artists: artists.slice(0, 10),
         playlists,
         continuation: nextContinuation,
+        continuations: {
+          songs: nextContinuation,
+          albums: extractShelfContinuation(albRes),
+          artists: extractShelfContinuation(artRes),
+          playlists: extractShelfContinuation(plRes),
+          videos: extractShelfContinuation(vidRes),
+        },
         query: queryOrId,
       };
     } else if (type === 'trending') {
@@ -1764,6 +1854,7 @@ function scoreCandidate(candidate: { type: string; data: any }, query: string): 
 youtubeRoutes.get('/search', async (c) => {
   const query = c.req.query('q') || '';
   const filter = c.req.query('filter');
+  const category = (c.req.query('category') || filter || 'songs').toLowerCase();
   const continuation = c.req.query('continuation');
   const region = c.req.query('region') || 'IN';
   const hl = c.req.query('hl') || 'en';
@@ -1797,7 +1888,7 @@ youtubeRoutes.get('/search', async (c) => {
     }
   }
 
-  const data = (await fetchYtmData('search', cleanQ, filter, continuation)) || {};
+  const data = (await fetchYtmData('search', cleanQ, continuation ? category : filter, continuation)) || {};
   const tracks = data.tracks || [];
   let albums = data.albums || [];
   let artists = data.artists || [];
@@ -1884,6 +1975,7 @@ youtubeRoutes.get('/search', async (c) => {
     ? { type: topCandidate.type, data: topCandidate.data }
     : (tracks.length > 0 ? { type: 'track', data: tracks[0] } : null);
 
+  const nextCont = data.continuation || null;
   const responseData = {
     topResult,
     tracks,
@@ -1891,13 +1983,13 @@ youtubeRoutes.get('/search', async (c) => {
     albums,
     artists,
     playlists,
-    continuation: data.continuation || null,
-    continuations: {
-      songs: data.continuation || null,
-      albums: null,
-      artists: null,
-      playlists: null,
-      videos: null,
+    continuation: nextCont,
+    continuations: data.continuations || {
+      songs: (!continuation || category === 'songs') ? nextCont : null,
+      albums: category === 'albums' ? nextCont : null,
+      artists: category === 'artists' ? nextCont : null,
+      playlists: category === 'playlists' ? nextCont : null,
+      videos: category === 'videos' ? nextCont : null,
     },
     query: cleanQ
   };

@@ -14,12 +14,19 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+
+data class PagedResult(
+    val items: List<Track>,
+    val winnerProvider: String,
+    val continuations: Map<String, String?> = emptyMap()
+)
 
 @Singleton
 class SearchCoordinator @Inject constructor(
@@ -157,11 +164,55 @@ class SearchCoordinator @Inject constructor(
     fun getLastChips(): List<Chip> = innerTubeXProvider.getLastChips()
     fun getLastTopResult(): CardShelfHeader? = innerTubeXProvider.getLastTopResult()
 
-    fun search(query: String): Flow<List<Track>> = search(query, null)
+    fun search(query: String): Flow<List<Track>> = searchPaged(query, null).map { it.items }
 
-    fun search(query: String, filter: String? = null): Flow<List<Track>> = channelFlow {
+    fun search(query: String, filter: String? = null): Flow<List<Track>> =
+        searchPaged(query, filter).map { it.items }
+
+    suspend fun loadMore(
+        query: String,
+        category: String,
+        winnerProvider: String,
+        token: String
+    ): PagedResult {
+        if (query.isBlank() || token.isBlank()) {
+            return PagedResult(emptyList(), winnerProvider, emptyMap())
+        }
+        val normCat = category.lowercase()
+        return when (winnerProvider) {
+            "innertubex" -> {
+                val res = runCatching {
+                    innerTubeXProvider.searchPaged(query, filter = normCat, continuation = token)
+                }.getOrNull() ?: return PagedResult(emptyList(), winnerProvider, emptyMap())
+                val filtered = TrackDeduplicator.deduplicate(res.tracks.filter { !ContentQualityFilter.shouldReject(it, query) })
+                PagedResult(filtered, "innertubex", res.continuations)
+            }
+            "server-youtubei", "server-ytmusicapi" -> {
+                val engine = if (winnerProvider == "server-youtubei") "youtubei" else "ytmusicapi"
+                val resp = runCatching {
+                    serverYouTubeProvider.searchFull(
+                        query = query,
+                        filter = normCat,
+                        engine = engine,
+                        continuation = token
+                    )
+                }.getOrNull() ?: return PagedResult(emptyList(), winnerProvider, emptyMap())
+                val rawItems = when (normCat) {
+                    "albums" -> resp.albums.map { it.toTrack() }
+                    "playlists" -> resp.playlists.map { it.toTrack() }
+                    "videos" -> resp.videos.map { it.toTrack() }.filter { !ContentQualityFilter.shouldReject(it, query) }
+                    else -> resp.tracks.map { it.toTrack() }.filter { !ContentQualityFilter.shouldReject(it, query) }
+                }
+                val conts = resp.continuations ?: mapOf(normCat to resp.continuation)
+                PagedResult(TrackDeduplicator.deduplicate(rawItems), winnerProvider, conts)
+            }
+            else -> PagedResult(emptyList(), winnerProvider, emptyMap())
+        }
+    }
+
+    fun searchPaged(query: String, filter: String? = null): Flow<PagedResult> = channelFlow {
         if (query.isBlank()) {
-            send(emptyList())
+            send(PagedResult(emptyList(), "none", emptyMap()))
             return@channelFlow
         }
 
@@ -172,7 +223,7 @@ class SearchCoordinator @Inject constructor(
             emptyList()
         }
         if (localResults.isNotEmpty()) {
-            send(rankAndFilterTracks(localResults, query))
+            send(PagedResult(rankAndFilterTracks(localResults, query), "local", emptyMap()))
         }
 
         // 2. Multi-source hedged fan-out (InnerTubeX primary, Piped + Invidious parallel, Server hedged at 1200ms)
@@ -182,17 +233,24 @@ class SearchCoordinator @Inject constructor(
                 val metadataLinks = ProviderChains.metadata.filter { it.enabled && Cap.METADATA in it.caps }
                 val collectedTracks = mutableListOf<Track>()
                 val chainRanks = ConcurrentHashMap<String, Int>()
+                var winningContinuations: Map<String, String?> = emptyMap()
 
                 val primaryLink = metadataLinks.firstOrNull { it.id == "innertubex" } ?: metadataLinks.firstOrNull()
                 val fallbackLinks = metadataLinks.filter { it.id != primaryLink?.id }
 
                 val primaryDeferred = primaryLink?.let { link ->
                     async {
-                        val res = withTimeoutOrNull(link.budgetMs) {
-                            executeMetadataLink(link.id, query, filter)
-                        } ?: emptyList()
-                        res.forEach { chainRanks[it.id] = 0 }
-                        res
+                        val paged = withTimeoutOrNull(link.budgetMs) {
+                            if (link.id == "innertubex") {
+                                val res = innerTubeXProvider.searchPaged(query, filter)
+                                if (res.tracks.isNotEmpty()) res
+                                else InnerTubePagedResult(executeMetadataLink(link.id, query, filter), res.continuations)
+                            } else {
+                                InnerTubePagedResult(executeMetadataLink(link.id, query, filter), emptyMap())
+                            }
+                        } ?: InnerTubePagedResult(emptyList(), emptyMap())
+                        paged.tracks.forEach { chainRanks[it.id] = 0 }
+                        paged
                     }
                 }
 
@@ -218,28 +276,61 @@ class SearchCoordinator @Inject constructor(
                 }
 
                 // Launch server hedge timer: after 1200ms, start fallbacks if primary hasn't returned
-                val fallbackJobs = mutableListOf<kotlinx.coroutines.Deferred<List<Track>>>()
+                val fallbackJobs = mutableListOf<kotlinx.coroutines.Deferred<PagedResult>>()
                 var hedgeFired = false
                 val serverDeferred = async {
                     if (primaryDeferred != null && !primaryDeferred.isCompleted) {
                         delay(HEDGE_DELAY_MS)
                     }
-                    if (primaryDeferred != null && primaryDeferred.isCompleted && primaryDeferred.await().isNotEmpty()) {
-                        "server" to emptyList<Track>()
+                    val primaryNow = if (primaryDeferred != null && primaryDeferred.isCompleted) {
+                        primaryDeferred.await().tracks
+                    } else emptyList()
+                    if (primaryNow.isNotEmpty()) {
+                        PagedResult(emptyList(), "server", emptyMap())
                     } else {
                         hedgeFired = true
                         val defs = fallbackLinks.map { link ->
                             val budget = if (link.id.startsWith("server")) 3500L else link.budgetMs
                             async {
-                                val res = withTimeoutOrNull(budget) {
-                                    executeMetadataLink(link.id, query, filter)
-                                } ?: emptyList()
-                                res.forEach { chainRanks.putIfAbsent(it.id, 1) }
-                                res
+                                val paged = withTimeoutOrNull(budget) {
+                                    if (link.id == "server-youtubei" || link.id == "server-ytmusicapi") {
+                                        val engine = if (link.id == "server-youtubei") "youtubei" else "ytmusicapi"
+                                        val resp = serverYouTubeProvider.searchFull(query, filter = filter, engine = engine)
+                                        val itemsFromResp = if (resp != null) {
+                                            when (filter?.lowercase()) {
+                                                "albums" -> resp.albums.map { it.toTrack() }
+                                                "playlists" -> resp.playlists.map { it.toTrack() }
+                                                "videos" -> resp.videos.map { it.toTrack() }
+                                                    .filter { !ContentQualityFilter.shouldReject(it, query) }
+                                                else -> resp.tracks.map { it.toTrack() }
+                                                    .filter { !ContentQualityFilter.shouldReject(it, query) }
+                                            }
+                                        } else {
+                                            emptyList()
+                                        }
+                                        val items = itemsFromResp.ifEmpty {
+                                            executeMetadataLink(link.id, query, filter)
+                                        }
+                                        val conts = resp?.continuations ?: resp?.continuation?.let {
+                                            mapOf((filter?.lowercase() ?: "songs") to it)
+                                        }.orEmpty()
+                                        PagedResult(items, link.id, conts)
+                                    } else {
+                                        PagedResult(executeMetadataLink(link.id, query, filter), link.id, emptyMap())
+                                    }
+                                } ?: PagedResult(emptyList(), link.id, emptyMap())
+                                paged.items.forEach { chainRanks.putIfAbsent(it.id, 1) }
+                                paged
                             }
                         }
                         fallbackJobs.addAll(defs)
-                        "server" to defs.flatMap { it.await() }
+                        val awaited = defs.map { it.await() }
+                        val firstWinner = awaited.firstOrNull { it.items.isNotEmpty() }
+                        PagedResult(
+                            items = awaited.flatMap { it.items },
+                            winnerProvider = firstWinner?.winnerProvider ?: "server",
+                            continuations = firstWinner?.continuations ?: emptyMap()
+                        )
                     }
                 }
 
@@ -248,71 +339,88 @@ class SearchCoordinator @Inject constructor(
                 var invidiousCount = 0
                 var winner = "none"
 
-                val primaryRes = primaryDeferred?.await() ?: emptyList()
+                val primaryPaged = primaryDeferred?.await() ?: InnerTubePagedResult(emptyList(), emptyMap())
+                val primaryRes = primaryPaged.tracks
 
                 if (primaryRes.isNotEmpty() && !hedgeFired) {
                     // Fast path: primary succeeded within 1200ms — cancel all extras immediately
                     collectedTracks.addAll(primaryRes)
-                    winner = "innertubex"
+                    winner = primaryLink?.id ?: "innertubex"
+                    winningContinuations = primaryPaged.continuations
                     pipedDeferred?.cancel()
                     invidiousDeferred?.cancel()
                     fallbackJobs.forEach { it.cancel() }
                     serverDeferred.cancel()
                 } else {
-                    val pendingExtras = listOfNotNull(serverDeferred, pipedDeferred, invidiousDeferred).toMutableList()
-                    var firstNonEmptyExtra: Pair<String, List<Track>>? = null
+                    val serverExtraDeferred = async {
+                        val r = serverDeferred.await()
+                        r.winnerProvider to r
+                    }
+                    val pipedPagedDeferred = pipedDeferred?.let { d ->
+                        async {
+                            val (src, items) = d.await()
+                            src to PagedResult(items, src, emptyMap())
+                        }
+                    }
+                    val invidiousPagedDeferred = invidiousDeferred?.let { d ->
+                        async {
+                            val (src, items) = d.await()
+                            src to PagedResult(items, src, emptyMap())
+                        }
+                    }
+                    val pendingExtras = listOfNotNull(serverExtraDeferred, pipedPagedDeferred, invidiousPagedDeferred).toMutableList()
+                    var firstNonEmptyExtra: PagedResult? = null
 
                     if (primaryRes.isNotEmpty()) {
-                        // Primary succeeded late (> 1200ms): emit primary immediately, then merge first non-empty extra within merge window
+                        // Primary succeeded late (> 1200ms)
                         collectedTracks.addAll(primaryRes)
-                        winner = "innertubex"
+                        winner = primaryLink?.id ?: "innertubex"
+                        winningContinuations = primaryPaged.continuations
                         val currentDedup = TrackDeduplicator.deduplicate(localResults + collectedTracks)
-                        send(rankAndFilterTracks(currentDedup, query, chainRanks))
+                        send(PagedResult(rankAndFilterTracks(currentDedup, query, chainRanks), winner, winningContinuations))
 
                         val extra = withTimeoutOrNull(MERGE_WINDOW_MS) {
                             while (pendingExtras.isNotEmpty()) {
-                                val (doneDef, pair) = select<Pair<kotlinx.coroutines.Deferred<Pair<String, List<Track>>>, Pair<String, List<Track>>>> {
+                                val (doneDef, pair) = select<Pair<kotlinx.coroutines.Deferred<Pair<String, PagedResult>>, Pair<String, PagedResult>>> {
                                     pendingExtras.forEach { d -> d.onAwait { d to it } }
                                 }
                                 pendingExtras.remove(doneDef)
-                                val (src, tracks) = pair
-                                when (src) {
-                                    "server" -> serverCount = tracks.size
-                                    "piped" -> pipedCount = tracks.size
-                                    "invidious" -> invidiousCount = tracks.size
+                                val (src, paged) = pair
+                                when {
+                                    src.startsWith("server") -> serverCount = paged.items.size
+                                    src == "piped" -> pipedCount = paged.items.size
+                                    src == "invidious" -> invidiousCount = paged.items.size
                                 }
-                                if (tracks.isNotEmpty()) return@withTimeoutOrNull (src to tracks)
+                                if (paged.items.isNotEmpty()) return@withTimeoutOrNull paged
                             }
                             null
                         }
                         if (extra != null) {
                             firstNonEmptyExtra = extra
-                            collectedTracks.addAll(extra.second)
-                            winner = "innertubex+${extra.first}"
+                            collectedTracks.addAll(extra.items)
                         }
                     } else {
-                        // Primary empty or timed out: take the FIRST non-empty extra across server/piped/invidious
                         while (pendingExtras.isNotEmpty()) {
-                            val (doneDef, pair) = select<Pair<kotlinx.coroutines.Deferred<Pair<String, List<Track>>>, Pair<String, List<Track>>>> {
+                            val (doneDef, pair) = select<Pair<kotlinx.coroutines.Deferred<Pair<String, PagedResult>>, Pair<String, PagedResult>>> {
                                 pendingExtras.forEach { d -> d.onAwait { d to it } }
                             }
                             pendingExtras.remove(doneDef)
-                            val (src, tracks) = pair
-                            when (src) {
-                                "server" -> serverCount = tracks.size
-                                "piped" -> pipedCount = tracks.size
-                                "invidious" -> invidiousCount = tracks.size
+                            val (src, paged) = pair
+                            when {
+                                src.startsWith("server") -> serverCount = paged.items.size
+                                src == "piped" -> pipedCount = paged.items.size
+                                src == "invidious" -> invidiousCount = paged.items.size
                             }
-                            if (tracks.isNotEmpty()) {
-                                firstNonEmptyExtra = src to tracks
-                                collectedTracks.addAll(tracks)
-                                winner = src
+                            if (paged.items.isNotEmpty()) {
+                                firstNonEmptyExtra = paged
+                                collectedTracks.addAll(paged.items)
+                                winner = paged.winnerProvider
+                                winningContinuations = paged.continuations
                                 break
                             }
                         }
                     }
 
-                    // Cancel any remaining loser jobs
                     pendingExtras.forEach { it.cancel() }
                     fallbackJobs.forEach { it.cancel() }
                     if (firstNonEmptyExtra == null && primaryRes.isEmpty()) {
@@ -330,7 +438,7 @@ class SearchCoordinator @Inject constructor(
 
                 val allCombined = TrackDeduplicator.deduplicate(localResults + collectedTracks)
                 val rankedResults = rankAndFilterTracks(allCombined, query, chainRanks)
-                send(rankedResults)
+                send(PagedResult(rankedResults, winner, winningContinuations))
 
                 // Cache remote results in Room database
                 val remoteToCache = collectedTracks.map { it.toEntity() }
@@ -343,7 +451,7 @@ class SearchCoordinator @Inject constructor(
         } catch (e: Exception) {
             runCatching { Log.e(TAG, "Remote search error for $query", e) }
             if (localResults.isEmpty()) {
-                send(emptyList())
+                send(PagedResult(emptyList(), "none", emptyMap()))
             }
         }
     }

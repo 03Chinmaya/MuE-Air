@@ -1,6 +1,6 @@
 allowBuilds:
-  argon2: set this to true or false
-  esbuild: set this to true or false
+  argon2: true
+  esbuild: true
 overrides:
   engine.io: ">=6.6.12"
   zod: ">=4.6.7"
